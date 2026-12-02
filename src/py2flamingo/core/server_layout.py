@@ -381,6 +381,11 @@ KNOWN_LAYOUTS: Dict[Tuple[int, ...], ServerLayout] = {
     )
 }
 
+#: The build this version of the app was last checked against. A server on it
+#: is "expected"; an older known build still works; anything else is unknown.
+#: Move this when a layout is added above.
+NEWEST = LAYOUT_2026_12_01
+
 # Unsolicited notices about the instrument's boards (2026-11-13 build on).
 DEVICE_NOTICES: Tuple[str, ...] = (
     "COMMON_DEVICE_LOST",
@@ -473,6 +478,64 @@ def layout_for(version: ServerVersion) -> ServerLayout:
         ),
         recognized=False,
         appended_blocks=frozenset(appended),
+    )
+
+
+@dataclass(frozen=True)
+class BuildVerdict:
+    """Is the connected server the build this app expects? Shown at connect."""
+
+    #: "expected" (the newest build the app knows), "older" (a known earlier
+    #: build), "unknown" (a build the app has no table for) or "unread" (the
+    #: server did not give a version the app could read).
+    level: str
+    headline: str
+    detail: str = ""
+
+    @property
+    def is_problem(self) -> bool:
+        return self.level in ("unknown", "unread")
+
+
+def build_verdict(
+    version: Optional[ServerVersion], layout: Optional[ServerLayout]
+) -> BuildVerdict:
+    """Compare the connected server with the builds this app knows."""
+    if version is None or layout is None:
+        return BuildVerdict(
+            "unread",
+            "Server build: not identified",
+            "The server did not answer the version request in a form this app "
+            "reads. The app assumes the 3.0.0 command numbering and cannot "
+            "check what it sends. If the server was updated, update "
+            "Flamingo_Control before using the microscope.",
+        )
+    built = f"built {version.build_date} {version.build_time}"
+    if layout.recognized and layout is NEWEST:
+        return BuildVerdict(
+            "expected",
+            f"Server build: {layout.name}, {built} (the build this app expects)",
+        )
+    if layout.recognized:
+        return BuildVerdict(
+            "older",
+            f"Server build: {layout.name}, {built} (older than this app expects)",
+            f"This app was last checked against the {NEWEST.name} build. The "
+            f"older build is supported; features added since are unavailable.",
+        )
+    refused = ", ".join(sorted(layout.unknown_blocks)) or "none"
+    return BuildVerdict(
+        "unknown",
+        f"Server build: NOT RECOGNIZED, {built}",
+        f"The server reports command counts {layout.counts_text}, which match "
+        f"no build this app knows (newest known: {NEWEST.name}, "
+        f"{NEWEST.counts_text}). The server software was probably updated.\n\n"
+        f"Until the app is updated, commands in these groups are refused so "
+        f"they cannot reach the instrument as a different command: {refused}. "
+        f"Other groups work as before.\n\n"
+        f"What to do: update Flamingo_Control. If it is already current, the "
+        f"new server source has to be checked first (check_server_updates.sh) "
+        f"and its numbering added to core/server_layout.py.",
     )
 
 

@@ -372,6 +372,8 @@ class MVCConnectionService:
         mine = server_layout.client_version_string(_version.__version__)
         self.server_version_text = ""
         self.server_version_verdict = None
+        # What the Connection tab shows; replaced below once the build is known.
+        self.server_build_verdict = server_layout.build_verdict(None, None)
         try:
             frame, extra = self._exchange_frames(
                 server_layout.UI_CONTROLLER_ID_GET,
@@ -401,6 +403,7 @@ class MVCConnectionService:
             return
         layout = server_layout.layout_for(version)
         server_layout.set_active(layout)
+        self.server_build_verdict = server_layout.build_verdict(version, layout)
         if layout.recognized:
             self.logger.info(f"Server: {version}; command {layout.describe()}")
         else:

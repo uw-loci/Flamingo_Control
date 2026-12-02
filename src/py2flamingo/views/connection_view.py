@@ -311,6 +311,8 @@ class ConnectionView(QWidget):
             # Reopen on this microscope next session, not on whichever profile
             # sorts first alphabetically.
             self._remember_connected_configuration(ip, port)
+            # Is this the server build the app expects?
+            self._report_server_build()
             # Connected to an address nobody saved? Offer to keep it.
             self._refresh_save_config_hint()
 
@@ -392,6 +394,8 @@ class ConnectionView(QWidget):
         self.ip_input.setEnabled(False)
         self.port_input.setEnabled(False)
         self.connection_established.emit()
+        # A reconnect can follow a server restart on different software.
+        self._report_server_build()
 
     def _update_status_error(self, error_message: str) -> None:
         """Update UI state for a communication error, leaving the address editable.
@@ -1234,6 +1238,53 @@ class ConnectionView(QWidget):
             self.connection_error.emit("Communication error")
             return False
 
+    def _server_build_verdict(self):
+        """The connection service's verdict on the server build, or None."""
+        from py2flamingo.core.server_layout import BuildVerdict
+
+        service = getattr(self._controller, "_service", None)
+        verdict = getattr(service, "server_build_verdict", None)
+        return verdict if isinstance(verdict, BuildVerdict) else None
+
+    def _server_build_lines(self) -> List[str]:
+        """The server build, and whether it is the expected one, for the
+        settings readout. Never raises."""
+        verdict = self._server_build_verdict()
+        if verdict is None:
+            return []
+        lines = [("!! " if verdict.is_problem else "") + verdict.headline]
+        if verdict.detail:
+            lines.extend(verdict.detail.split("\n"))
+        lines.append("")
+        return lines
+
+    def _report_server_build(self) -> None:
+        """After every connect: say whether the server is the build this app
+        expects. A build the app does not know gets a warning window (not
+        modal, so it cannot block a reconnect); an older known build gets a
+        line in the message area."""
+        verdict = self._server_build_verdict()
+        if verdict is None:
+            return
+        if verdict.is_problem:
+            self._logger.warning(f"{verdict.headline}. {verdict.detail}")
+            self._show_message(verdict.headline, is_error=True)
+            from PyQt5.QtWidgets import QMessageBox
+
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Server software not recognized")
+            box.setText(verdict.headline)
+            box.setInformativeText(verdict.detail)
+            box.setModal(False)
+            box.setAttribute(Qt.WA_DeleteOnClose)
+            box.show()
+            self._server_build_box = box
+        elif verdict.level == "older":
+            self._show_message(f"Connected. {verdict.headline}", is_error=False)
+        else:
+            self._logger.info(verdict.headline)
+
     def _pixel_size_lines(self) -> List[str]:
         """Pixel size, and a mismatch notice, for the settings readout.
 
@@ -1285,6 +1336,7 @@ class ConnectionView(QWidget):
         lines.append("MICROSCOPE SETTINGS")
         lines.append("=" * 60)
         lines.append("")
+        lines.extend(self._server_build_lines())
         lines.extend(self._pixel_size_lines())
 
         # Helper function to format nested dictionaries
