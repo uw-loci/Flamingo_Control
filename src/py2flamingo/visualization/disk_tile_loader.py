@@ -403,7 +403,7 @@ def _read_raw_frames_to_buffer(
         from py2flamingo.configs.config_loader import get_hardware_config
 
         _hw = get_hardware_config()
-        aoi_hint = (_hw.active_width_px, _hw.active_height_px)
+        aoi_hint = (_hw.image_width_px, _hw.image_height_px)
     except Exception:  # noqa: BLE001 - hint is best-effort
         aoi_hint = None
     frame_w, frame_h = _resolve_frame_dims(file_size, n_planes, aoi_hint)

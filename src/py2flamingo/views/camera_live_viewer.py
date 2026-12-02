@@ -225,6 +225,35 @@ class CameraLiveViewer(QWidget):
         aoi_layout.addStretch()
         controls_layout.addLayout(aoi_layout)
 
+        # Camera binning (server builds from 2026-11-13). Set on the camera
+        # while idle; a workflow runs with whatever the camera has.
+        binning_layout = QHBoxLayout()
+        binning_layout.addWidget(QLabel("Binning:"))
+        self.binning_combo = QComboBox()
+        for _b in (1, 2, 4):
+            self.binning_combo.addItem(f"{_b} x {_b}", _b)
+        self.binning_combo.setToolTip(
+            "Camera binning. At 2 x 2 each image pixel sums 2 x 2 sensor "
+            "pixels: the same field of view in a quarter of the pixels, and "
+            "brighter. Workflows and tile scans run with the binning set here."
+        )
+        binning_layout.addWidget(self.binning_combo)
+        self.apply_binning_btn = QPushButton("Apply Binning")
+        self.apply_binning_btn.setToolTip(
+            "Set the camera binning (stops and restarts live view). The camera "
+            "goes back to the full frame, so set a Live AOI again afterwards if "
+            "you want a crop."
+        )
+        self.apply_binning_btn.clicked.connect(self._on_apply_binning_clicked)
+        binning_layout.addWidget(self.apply_binning_btn)
+        self.binning_result_label = QLabel("")
+        binning_layout.addWidget(self.binning_result_label)
+        binning_layout.addStretch()
+        controls_layout.addLayout(binning_layout)
+        self._set_binning_controls_enabled(
+            False, "Connect to a microscope to read the camera's binning."
+        )
+
         # Image Controls button
         image_controls_layout = QVBoxLayout()
 
@@ -710,6 +739,108 @@ class CameraLiveViewer(QWidget):
         finally:
             self.apply_aoi_btn.setEnabled(True)
 
+    # ------------------------------------------------------------------ #
+    # Binning
+    # ------------------------------------------------------------------ #
+
+    def _set_binning_controls_enabled(self, enabled: bool, reason: str = "") -> None:
+        """Enable the binning controls, or disable them and say why."""
+        self.binning_combo.setEnabled(enabled)
+        self.apply_binning_btn.setEnabled(enabled)
+        self.binning_result_label.setText("" if enabled else reason)
+
+    def _select_binning(self, horizontal: int) -> None:
+        index = self.binning_combo.findData(int(horizontal))
+        if index < 0:
+            self.binning_combo.addItem(f"{horizontal} x {horizontal}", int(horizontal))
+            index = self.binning_combo.count() - 1
+        self.binning_combo.setCurrentIndex(index)
+
+    def refresh_binning(self) -> None:
+        """Show the camera's binning, or why it cannot be set. Called when the
+        viewer is shown and when the connection changes."""
+        service = getattr(self.camera_controller, "camera_service", None)
+        connection = getattr(service, "connection", None)
+        connected = bool(connection is not None and connection.is_connected())
+        if service is None or not connected:
+            self._set_binning_controls_enabled(
+                False, "Connect to a microscope to read the camera's binning."
+            )
+            return
+        if not service.binning_available():
+            self._set_binning_controls_enabled(
+                False, "This server build has no binning (added 2026-11-13)."
+            )
+            return
+        try:
+            horizontal, vertical = service.get_binning()
+        except Exception as exc:  # noqa: BLE001 - never break the viewer
+            self.logger.warning(f"Could not read camera binning: {exc}")
+            self._set_binning_controls_enabled(False, "Binning could not be read.")
+            return
+        self._set_binning_controls_enabled(True)
+        self._select_binning(horizontal)
+        text = f"Camera is at {horizontal} x {vertical}"
+        if horizontal != vertical:
+            text += " (set from another client)"
+        self.binning_result_label.setText(text)
+
+    def _on_apply_binning_clicked(self) -> None:
+        """Set the camera binning. The server stops the camera's recording
+        state for it and resets the ROI to the full frame, so live view is
+        stopped first and restarted after."""
+        binning = int(self.binning_combo.currentData())
+        service = self.camera_controller.camera_service
+        was_live = self.camera_controller.is_live_view_active()
+        self.apply_binning_btn.setEnabled(False)
+        self.binning_result_label.setText("Applying…")
+        try:
+            if was_live:
+                self.camera_controller.stop_live_view()
+            result = service.set_binning(binning)
+            if was_live:
+                self.camera_controller.start_live_view()
+
+            if not result.get("success"):
+                message = result.get("error", "unknown error")
+                self.binning_result_label.setText("Failed")
+                QMessageBox.warning(
+                    self, "Set binning failed", f"Could not set binning: {message}"
+                )
+                return
+            now = result["binning"]
+            size = (
+                f", image {result['width']} x {result['height']} px"
+                if result.get("width")
+                else ""
+            )
+            self._select_binning(now[0])
+            if result.get("applied"):
+                self.binning_result_label.setText(
+                    f"Camera is at {now[0]} x {now[1]}{size} (full frame)"
+                )
+                self.aoi_width_combo.setCurrentIndex(0)
+                self.aoi_height_combo.setCurrentIndex(0)
+                self.aoi_result_label.setText("")
+            else:
+                self.binning_result_label.setText(
+                    f"Not taken; camera is at {now[0]} x {now[1]}"
+                )
+                QMessageBox.information(
+                    self,
+                    "Binning not taken",
+                    f"The camera could not use {binning} x {binning} binning and "
+                    f"kept {now[0]} x {now[1]}. The server only changes binning "
+                    "while idle (no live view or workflow from another client).",
+                )
+            self.logger.info(f"Apply binning result: {result}")
+        except Exception as exc:  # noqa: BLE001 - surface, don't crash the viewer
+            self.logger.error(f"Error applying binning: {exc}", exc_info=True)
+            self.binning_result_label.setText("Error")
+            QMessageBox.warning(self, "Set binning error", str(exc))
+        finally:
+            self.apply_binning_btn.setEnabled(True)
+
     def _on_image_controls_clicked(self) -> None:
         """Handle image controls button click - show the Image Controls window."""
         if self.image_controls_window:
@@ -953,6 +1084,12 @@ class CameraLiveViewer(QWidget):
         if not self._geometry_restored and self._geometry_manager:
             self._geometry_manager.restore_geometry("CameraLiveViewer", self)
             self._geometry_restored = True
+
+        # The binning may have been changed elsewhere since the last look.
+        try:
+            self.refresh_binning()
+        except Exception:  # noqa: BLE001 - never block the window opening
+            self.logger.debug("binning refresh failed", exc_info=True)
 
         # Unblock signals that may have been blocked during hide
         if hasattr(self, "laser_led_panel") and self.laser_led_panel:

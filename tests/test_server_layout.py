@@ -162,6 +162,42 @@ class TestABuildThisClientDoesNotKnow(LayoutTestCase):
             del os.environ[sl.OVERRIDE_ENV]
 
 
+POST_1201 = (
+    "ControlSystem - Dec  1 2026 - 07:41:06 - 3.0.0 - " "22.10.62.7.2.20.19.9.8.8.7.4"
+)
+
+
+class TestThe2026_12_01Build(LayoutTestCase):
+    """SYSTEM_CLOCK appended to COMMON at 0x1015; nothing else moved."""
+
+    def setUp(self):
+        self.layout = sl.layout_for(sl.parse_server_version(POST_1201))
+        sl.set_active(self.layout)
+
+    def test_it_is_recognized(self):
+        self.assertIs(self.layout, sl.LAYOUT_2026_12_01)
+        self.assertTrue(self.layout.recognized)
+        self.assertTrue(self.layout.has_metadata_document)
+
+    def test_common_codes_are_those_of_the_11_13_build(self):
+        for name, value in sl.LAYOUT_2026_11_13.codes.items():
+            self.assertEqual(self.layout.code(name), value, name)
+
+    def test_the_clock_command(self):
+        self.assertEqual(sl.code("COMMON_SYSTEM_CLOCK"), 0x1015)
+        sl.check_sendable(0x1015)
+        with self.assertRaises(sl.CommandUnavailable):
+            sl.LAYOUT_2026_11_13.code("COMMON_SYSTEM_CLOCK")
+
+    def test_storage_path_and_binning_go_out(self):
+        for code in (0x100F, 0x1010, 0x1011, 0x303C, 0x303D, 0x3027):
+            sl.check_sendable(code)
+
+    def test_a_stale_3_0_0_common_code_is_still_refused(self):
+        with self.assertRaises(sl.CommandUnavailable):
+            sl.check_sendable(0x1016)
+
+
 class TestThe2026_11_13Build(LayoutTestCase):
     """COMMON renumbered again; CAMERA grew at its end only (binning)."""
 
@@ -199,7 +235,7 @@ class TestThe2026_11_13Build(LayoutTestCase):
         later = sl.layout_for(
             sl.parse_server_version(
                 "ControlSystem - Jan  1 2027 - 08:00:00 - 3.0.0 - "
-                "22.10.62.7.2.20.19.9.8.8.7.4"
+                "23.10.62.7.2.20.19.9.8.8.7.4"
             )
         )
         self.assertFalse(later.recognized)

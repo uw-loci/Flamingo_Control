@@ -188,8 +188,8 @@ class PSFAnalysisDialog(QDialog):
             from py2flamingo.configs.config_loader import get_hardware_config
 
             hw = get_hardware_config()
-            if hw.effective_pixel_size_um:
-                self._xy_um.setValue(float(hw.effective_pixel_size_um))
+            if hw.image_pixel_size_um:
+                self._xy_um.setValue(float(hw.image_pixel_size_um))
         except Exception as exc:  # config is best-effort; user can override
             logger.debug("Could not prefill pixel size from config: %s", exc)
 

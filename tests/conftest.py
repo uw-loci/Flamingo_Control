@@ -101,6 +101,22 @@ def _reset_server_stage_limits():
 
 
 @pytest.fixture(autouse=True)
+def _reset_camera_binning():
+    """The camera binning published to configs/config_loader is module-level
+    state: a test that set 2x2 must not double the next test's pixel size."""
+    from py2flamingo.configs import config_loader
+
+    def reset():
+        if config_loader._camera_binning != (1, 1):
+            config_loader._camera_binning = (1, 1)
+            config_loader.invalidate_hardware_config()
+
+    reset()
+    yield
+    reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_stage_command_dedup():
     """The moves in flight (services/stage_command_dedup) are module-level
     state: a test that sent a move and never saw it stop must not make the

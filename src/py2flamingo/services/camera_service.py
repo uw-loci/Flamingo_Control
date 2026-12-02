@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
+from py2flamingo.core import server_layout
 from py2flamingo.core.command_codes import FIXED
 from py2flamingo.services.microscope_command_service import MicroscopeCommandService
 
@@ -246,6 +247,8 @@ class CameraService(MicroscopeCommandService):
 
         # Cached image size from live streaming (when camera query returns 0x0)
         self._cached_image_size: Optional[Tuple[int, int]] = None
+        # Camera binning (horizontal, vertical); None until read from the camera.
+        self._binning: Optional[Tuple[int, int]] = None
 
     def _note_image_size(self, width: int, height: int) -> None:
         """Cache the active image size and publish it to the hardware config.
@@ -258,7 +261,9 @@ class CameraService(MicroscopeCommandService):
         try:
             from py2flamingo.configs.config_loader import set_camera_aoi
 
-            set_camera_aoi(width, height)
+            # The config keeps the AOI in sensor pixels; the image is binned.
+            bx, by = getattr(self, "_binning", None) or (1, 1)
+            set_camera_aoi(width * bx, height * by)
         except Exception:
             self.logger.debug("could not publish camera AOI to config", exc_info=True)
 
@@ -281,6 +286,11 @@ class CameraService(MicroscopeCommandService):
             >>> print(f"Setting up buffer for {width}x{height} image")
         """
         self.logger.info("Getting camera image size...")
+
+        if getattr(self, "_binning", None) is None:
+            # The size is published to the config in sensor pixels, which needs
+            # the binning; read it once (set_binning keeps it current).
+            self.get_binning()
 
         result = self._query_command(
             CameraCommandCode.IMAGE_SIZE_GET, "CAMERA_IMAGE_SIZE_GET"
@@ -345,6 +355,140 @@ class CameraService(MicroscopeCommandService):
         )
         return pixel_size_mm
 
+    # ------------------------------------------------------------------ #
+    # Binning (server builds from 2026-11-13)
+    # ------------------------------------------------------------------ #
+
+    #: Binning values offered. The camera can report linear stepping, but a
+    #: value that does not divide the sensor evenly (3 on 2048 pixels) does not
+    #: arm, so the server's own client offers powers of two only.
+    BINNING_CHOICES: Tuple[int, ...] = (1, 2, 4)
+
+    @staticmethod
+    def binning_available() -> bool:
+        """Does the connected server build have the binning commands?"""
+        layout = server_layout.active()
+        return layout is not None and "CAMERA_BINNING_SET" in layout.codes
+
+    def _note_binning(self, horizontal: int, vertical: int) -> None:
+        self._binning = (horizontal, vertical)
+        try:
+            from py2flamingo.configs.config_loader import set_camera_binning
+
+            set_camera_binning(horizontal, vertical)
+        except Exception:
+            self.logger.debug("could not publish binning to config", exc_info=True)
+
+    def get_binning(self) -> Tuple[int, int]:
+        """Camera binning as (horizontal, vertical); (1, 1) is none.
+
+        BINNING_GET answers with horizontal in int32Data0 and vertical in
+        int32Data1. A server build without the command, or a failed read, is
+        reported as the last known value, (1, 1) if there is none.
+        """
+        # getattr: some tests build the service without __init__.
+        last = getattr(self, "_binning", None) or (1, 1)
+        if not self.binning_available():
+            self._note_binning(*last)
+            return last
+        result = self._query_command(
+            server_layout.code("CAMERA_BINNING_GET"), "CAMERA_BINNING_GET"
+        )
+        if not result.get("success"):
+            self.logger.warning(
+                f"Could not read camera binning ({result.get('error')}); "
+                f"assuming {last[0]}x{last[1]}"
+            )
+            self._note_binning(*last)
+            return last
+        params = result["parsed"]["params"]
+        horizontal, vertical = int(params[3]), int(params[4])
+        if horizontal <= 0 or vertical <= 0:
+            self.logger.warning(
+                f"Camera reported binning {horizontal}x{vertical}; "
+                f"assuming {last[0]}x{last[1]}"
+            )
+            self._note_binning(*last)
+            return last
+        self._note_binning(horizontal, vertical)
+        return (horizontal, vertical)
+
+    def set_binning(
+        self, horizontal: int, vertical: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """Set the camera binning; ``vertical`` defaults to ``horizontal``.
+
+        The server stops the camera's recording state for this, so stop live
+        view first, and it only takes the command while idle. On success the
+        camera's ROI is the FULL FRAME at the new binning: any crop is gone and
+        has to be set again. A value the camera cannot arm with is reverted by
+        the server, which keeps its previous binning (status 2).
+
+        Returns ``success`` (the command was answered), ``applied`` (the camera
+        now has the binning asked for), ``reverted``, ``binning`` (what the
+        camera reports afterwards) and the image ``width``/``height`` in image
+        pixels. ``error`` when not successful.
+        """
+        vertical = horizontal if vertical is None else vertical
+        horizontal, vertical = int(horizontal), int(vertical)
+        if not self.binning_available():
+            return {
+                "success": False,
+                "error": "This server build has no camera binning (added 2026-11-13).",
+            }
+        if (
+            horizontal not in self.BINNING_CHOICES
+            or vertical not in self.BINNING_CHOICES
+        ):
+            return {
+                "success": False,
+                "error": f"Binning {horizontal}x{vertical} is not one of "
+                f"{', '.join(f'{b}x{b}' for b in self.BINNING_CHOICES)}",
+            }
+        self.logger.info(f"Setting camera binning to {horizontal}x{vertical}")
+        code = server_layout.code("CAMERA_BINNING_SET")
+        # The server re-arms the camera before it answers, and again if it has
+        # to revert, so allow longer than a plain setting.
+        result = self._send_command(
+            command_code=code,
+            command_name="CAMERA_BINNING_SET",
+            params=[0, 0, 0, horizontal, vertical, 0, 0],
+            timeout=15.0,
+        )
+        if not result.get("success"):
+            return {
+                "success": False,
+                "error": f"BINNING_SET failed: {result.get('error')}",
+            }
+        status = int((result.get("parsed") or {}).get("status_code", 1))
+        # The reply to SET holds the values asked for; GET holds the camera's.
+        binning = self.get_binning()
+        try:
+            width, height = self.get_image_size()
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning(f"Image size not read after binning change: {exc}")
+            width = height = None
+        applied = binning == (horizontal, vertical)
+        if status == 0:
+            return {
+                "success": False,
+                "error": "the camera could not be armed after the binning change",
+                "binning": binning,
+            }
+        if not applied:
+            self.logger.warning(
+                f"Binning {horizontal}x{vertical} not taken; the camera has "
+                f"{binning[0]}x{binning[1]} (status {status})"
+            )
+        return {
+            "success": True,
+            "applied": applied,
+            "reverted": status == 2,
+            "binning": binning,
+            "width": width,
+            "height": height,
+        }
+
     @staticmethod
     def _centered_roi_edges(sensor_px: int, side_px: int) -> Tuple[int, int]:
         """1-indexed first and last pixel of a centered ``side_px`` span.
@@ -367,6 +511,9 @@ class CameraService(MicroscopeCommandService):
         sensor_h: int = 2048,
     ) -> Dict[str, Any]:
         """Set a CENTERED camera ROI (live AOI) of ``width_px`` × ``height_px``.
+
+        Sizes are in SENSOR pixels whatever the binning: 2048 x 2048 is the
+        full frame at 1x1 and at 2x2 (where the image is 1024 x 1024).
 
         ROI_LEFT_SET sets the left and right edges, ROI_TOP_SET the top and
         bottom, each centered on the sensor, so width and height are
@@ -392,11 +539,22 @@ class CameraService(MicroscopeCommandService):
                 "error": f"AOI height {height_px} out of range (1..{sensor_h})",
             }
 
-        left, right = self._centered_roi_edges(sensor_w, width_px)
-        top, bottom = self._centered_roi_edges(sensor_h, height_px)
+        # The camera takes its ROI in binned pixels; the AOI here is in sensor
+        # pixels. Read the binning rather than trust a cached one: it can be
+        # changed from the server's own client.
+        bx, by = self.get_binning()
+        if width_px % bx or height_px % by:
+            return {
+                "success": False,
+                "error": f"AOI {width_px}x{height_px} is not a whole number of "
+                f"{bx}x{by} binned pixels",
+            }
+        left, right = self._centered_roi_edges(sensor_w // bx, width_px // bx)
+        top, bottom = self._centered_roi_edges(sensor_h // by, height_px // by)
         self.logger.info(
             f"Setting centered AOI {width_px}x{height_px} on a "
-            f"{sensor_w}x{sensor_h}px sensor (ROI x {left}-{right}, y {top}-{bottom})"
+            f"{sensor_w}x{sensor_h}px sensor at {bx}x{by} binning "
+            f"(ROI x {left}-{right}, y {top}-{bottom})"
         )
 
         def _send_edge(code: int, name: str, first: int, last: int) -> Dict[str, Any]:
@@ -426,9 +584,11 @@ class CameraService(MicroscopeCommandService):
                 "error": f"ROI_TOP_SET failed: {top_res.get('error')}",
             }
 
-        # Confirm the camera actually applied the crop.
+        # Confirm the camera actually applied the crop. The image size comes
+        # back in binned pixels; report it in sensor pixels like the request.
         try:
-            width, height = self.get_image_size()
+            image_w, image_h = self.get_image_size()
+            width, height = image_w * bx, image_h * by
         except Exception as exc:  # noqa: BLE001
             return {
                 "success": True,
@@ -868,6 +1028,14 @@ class CameraService(MicroscopeCommandService):
             >>> # Images will stream to callback
         """
         import time
+
+        # Frame sizes from the stream are published to the config in sensor
+        # pixels, which needs the binning; the receiver thread must not query.
+        if getattr(self, "_binning", None) is None:
+            try:
+                self.get_binning()
+            except Exception:  # noqa: BLE001 - live view matters more
+                self.logger.debug("binning not read before live view", exc_info=True)
 
         with self._streaming_lock:
             if self._streaming:

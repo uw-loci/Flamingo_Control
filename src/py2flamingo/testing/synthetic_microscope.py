@@ -373,6 +373,10 @@ class SyntheticMicroscope:
         self.image_shape = (2048, 2048)
         self.sensor_shape = (2048, 2048)
         self.binning = (1, 1)
+        #: Seconds this scope's clock is behind the client's (SYSTEM_CLOCK);
+        #: a set request zeroes it, as the server does when idle.
+        self.clock_behind_s = 0.0
+        self.clock_set_from: Optional[str] = None
         self.light_sheet = {"mode": 0, "line_time_ns": 44364, "lines": 40, "delay": 0}
         #: Lasers present (UI numbers) and their power in percent.
         self.lasers = dict(SYNTHETIC_LASERS)
@@ -610,6 +614,7 @@ class SyntheticMicroscope:
             "COMMON_SCOPE_SETTINGS_SAVE": self._on_scope_settings_save,
             "COMMON_STORAGE_PATH_SET": self._on_storage_path,
             "COMMON_SYSTEM_SYSTEM_SLEEP": self._on_sleep,
+            "COMMON_SYSTEM_CLOCK": self._on_system_clock,
         }
         return {
             self.layout.codes[name]: handler
@@ -1160,6 +1165,31 @@ class SyntheticMicroscope:
     def _on_pixel_fov_get(self, client, code, params, value, additional) -> None:
         self._reply(client, code, value=PIXEL_SIZE_MM * self.binning[0])
 
+    def _on_system_clock(self, client, code, params, value, additional) -> None:
+        """doubleData = the client's UTC time, int32Data0 = 1 to set the clock
+        from it, additional data = the client's name. The reply carries the
+        offset in doubleData, int32Data0 = 1 if the clock was set, and a
+        sentence (ControlServer::systemClock, 2026-12-01 build)."""
+        offset = self.clock_behind_s
+        asked = len(params) > 3 and int(params[3]) == 1
+        name = (additional or b"").decode("utf-8", "replace") or "unnamed"
+        was_set = asked and abs(offset) > 2.0
+        if was_set:
+            self.clock_behind_s = 0.0
+            self.clock_set_from = name
+            text = f"set from {name}, it was {abs(offset):.1f} s behind"
+        elif asked:
+            text = f"within 2 s, not set ({abs(offset):.1f} s behind)"
+        else:
+            text = f"reported only, {abs(offset):.1f} s behind"
+        self._reply(
+            client,
+            code,
+            params=[0, 0, 0, 1 if was_set else 0, 0, 0, 0],
+            value=offset,
+            additional=text.encode(),
+        )
+
     def _on_binning_set(self, client, code, params, value, additional) -> None:
         """Powers of two up to 4 are taken and reset the ROI to the full frame
         in binned pixels; anything else is reverted (status 2)."""
@@ -1172,10 +1202,14 @@ class SyntheticMicroscope:
         else:
             status = 2
         self._reply(client, code, params=[0, 0, 0, h, v, 0, 0], status=status)
+        # The server follows its answer with the settings binning changes.
         self._on_binning_get(
             client, self.layout.codes["CAMERA_BINNING_GET"], params, value, additional
         )
         self._reply(client, 0x3018, value=LIVE_FPS)
+        self._on_image_size_get(
+            client, CameraCommands.IMAGE_SIZE_GET, params, value, additional
+        )
 
     def _on_filter_wheel_stopped(self, client, code, params, value, additional) -> None:
         # The Scope board answers the query; data0 1 = stopped.

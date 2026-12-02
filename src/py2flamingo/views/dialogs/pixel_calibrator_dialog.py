@@ -388,6 +388,22 @@ class PixelCalibratorDialog(PersistentDialog):
                 self, "Not connected", "Connect to the microscope first."
             )
             return
+        # The saved calibration is the size of one SENSOR pixel, and the app
+        # scales it by the binning. Measured on binned frames it would be
+        # scaled twice.
+        cs = self._camera_service()
+        try:
+            binning = cs.get_binning() if cs is not None else (1, 1)
+        except Exception:  # noqa: BLE001
+            binning = (1, 1)
+        if tuple(binning) != (1, 1):
+            QMessageBox.warning(
+                self,
+                "Binning is on",
+                f"The camera is at {binning[0]}x{binning[1]} binning. Set it to "
+                "1x1 (Live Viewer, Binning) before calibrating the pixel size.",
+            )
+            return
         # Ensure live view is running so frames arrive. Remember that we were the
         # one to start it, so we can restore the prior state when the dialog
         # closes (see _restore_camera_state).

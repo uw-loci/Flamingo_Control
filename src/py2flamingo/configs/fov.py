@@ -134,7 +134,8 @@ def _log_once(log, key: str, message: str) -> None:
 
 
 def effective_pixel_size_um() -> Optional[float]:
-    """Sample-plane pixel size in um from the hardware config, or None.
+    """Sample-plane size of one SENSOR pixel in um from the hardware config,
+    or None. Independent of binning.
 
     The calibration-aware value (measured calibration > ScopeSettings.txt >
     YAML), with no firmware fallback and no guess: callers size tile grids and
@@ -146,6 +147,23 @@ def effective_pixel_size_um() -> Optional[float]:
         value = float(get_hardware_config().effective_pixel_size_um)
     except Exception:  # noqa: BLE001
         logger.debug("Effective pixel size unavailable", exc_info=True)
+        return None
+    return value if value > 0 else None
+
+
+def image_pixel_size_um() -> Optional[float]:
+    """Sample-plane size of one IMAGE pixel in um, or None.
+
+    ``effective_pixel_size_um()`` times the camera's binning. For measuring on
+    a camera image; tile grids are sized from the AOI in sensor pixels and use
+    ``effective_pixel_size_um()``.
+    """
+    try:
+        from py2flamingo.configs.config_loader import get_hardware_config
+
+        value = float(get_hardware_config().image_pixel_size_um)
+    except Exception:  # noqa: BLE001
+        logger.debug("Image pixel size unavailable", exc_info=True)
         return None
     return value if value > 0 else None
 
@@ -164,7 +182,8 @@ def compare_pixel_size_sources(app) -> PixelSizeComparison:
         from py2flamingo.configs.config_loader import get_hardware_config
 
         hw = get_hardware_config()
-        config_um = float(hw.effective_pixel_size_um) or None
+        # Per image pixel, like the firmware value it is compared with.
+        config_um = float(hw.image_pixel_size_um) or None
         objective_mag = getattr(hw, "objective_magnification", None)
         source = getattr(hw, "optics_source", None)
         calibrated = bool(getattr(hw, "pixel_size_override_um", None))
@@ -196,12 +215,17 @@ def _camera_service(app):
 
 
 def resolve_pixel_size_mm(app, log=None) -> Optional[float]:
-    """Sample-plane pixel size in mm, or None if it cannot be determined.
+    """Sample-plane size of one IMAGE pixel in mm, or None if it cannot be
+    determined.
 
     Prefers the calibration-aware hardware config so a measured Pixel
     Calibrator result governs tile spacing; falls back to the firmware value
     only when the config is unavailable. Returns None rather than guessing —
     callers drive the stage with this.
+
+    Both sources are per image pixel, so the value doubles at 2x2 binning
+    (the config's ``image_pixel_size_um``; the firmware scales its own). It
+    pairs with ``resolve_frame_size_px``, which is in image pixels too.
     """
     log = log or logger
 
@@ -210,12 +234,13 @@ def resolve_pixel_size_mm(app, log=None) -> Optional[float]:
         from py2flamingo.configs.config_loader import get_hardware_config
 
         hw = get_hardware_config()
-        pixel_size_mm = hw.effective_pixel_size_um / 1000.0
+        pixel_size_mm = hw.image_pixel_size_um / 1000.0
         _log_once(
             log,
             "pixel_size",
-            f"Pixel size from hardware config: {hw.effective_pixel_size_um:.4f} "
-            f"um/px (source={hw.optics_source}"
+            f"Pixel size from hardware config: {hw.image_pixel_size_um:.4f} "
+            f"um per image pixel at {hw.binning_x}x{hw.binning_y} binning "
+            f"(source={hw.optics_source}"
             f"{', calibrated' if hw.pixel_size_override_um else ''})",
         )
     except Exception as cfg_err:  # noqa: BLE001 - config is best-effort here
@@ -251,7 +276,8 @@ def resolve_pixel_size_mm(app, log=None) -> Optional[float]:
 
 
 def resolve_frame_size_px(app, log=None) -> Optional[int]:
-    """Square-equivalent frame size in px, honouring a cropped AOI.
+    """Square-equivalent frame size in IMAGE px, honouring a cropped AOI
+    and the binning.
 
     The smaller dimension, matching the server's own FOV convention.
     """

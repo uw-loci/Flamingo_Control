@@ -62,6 +62,10 @@ _hardware_config: Optional["HardwareConfig"] = None
 # None until the camera reports a size.
 _camera_aoi: Optional["tuple[int, int]"] = None
 
+# Live camera binning (horizontal, vertical), set by the camera service when it
+# reads or sets it. (1, 1) until the camera says otherwise.
+_camera_binning: "tuple[int, int]" = (1, 1)
+
 
 @dataclass
 class HardwareConfig:
@@ -126,8 +130,19 @@ class HardwareConfig:
     # of view is AOI x pixel_size, so anything that *sizes an acquisition* by
     # FOV (tiling, scan area, jog steps) must use the active AOI, not the full
     # sensor. None => not yet known; callers fall back to the full sensor.
+    #
+    # The AOI is kept in SENSOR pixels, whatever the camera's binning: at 2x2
+    # the camera reports a 1024 x 1024 image for the full 2048 x 2048 sensor,
+    # and the AOI here is still 2048 x 2048. Binning changes how many image
+    # pixels cover the field, not the field, so everything that sizes an
+    # acquisition (AOI x effective_pixel_size_um) is unaffected by it. Code
+    # that reads distances off an IMAGE uses image_pixel_size_um and
+    # image_width_px / image_height_px instead.
     aoi_width_px: Optional[int] = None
     aoi_height_px: Optional[int] = None
+    # Camera binning (1 = none). The server has it from the 2026-11-13 build.
+    binning_x: int = 1
+    binning_y: int = 1
 
     # Channel wavelengths
     channel_wavelengths_nm: Dict[int, float] = field(
@@ -169,14 +184,37 @@ class HardwareConfig:
         return self.sensor_pixel_size_um / self.system_magnification
 
     @property
+    def image_pixel_size_um(self) -> float:
+        """Sample-plane size of one pixel of a camera IMAGE, in micrometers.
+
+        ``effective_pixel_size_um`` times the horizontal binning: at 2x2 each
+        image pixel covers two sensor pixels. Use this to turn a distance
+        measured on an image into micrometers; use ``effective_pixel_size_um``
+        with the AOI (sensor pixels) to size a field of view.
+        """
+        return self.effective_pixel_size_um * max(int(self.binning_x), 1)
+
+    @property
     def active_width_px(self) -> int:
-        """Active image width (px): the live AOI when known, else full sensor."""
+        """Active AOI width in SENSOR pixels: the live AOI when known, else
+        the full sensor."""
         return int(self.aoi_width_px) if self.aoi_width_px else self.sensor_width_px
 
     @property
     def active_height_px(self) -> int:
-        """Active image height (px): the live AOI when known, else full sensor."""
+        """Active AOI height in SENSOR pixels: the live AOI when known, else
+        the full sensor."""
         return int(self.aoi_height_px) if self.aoi_height_px else self.sensor_height_px
+
+    @property
+    def image_width_px(self) -> int:
+        """Width of the image the camera delivers: the AOI over the binning."""
+        return max(self.active_width_px // max(int(self.binning_x), 1), 1)
+
+    @property
+    def image_height_px(self) -> int:
+        """Height of the image the camera delivers: the AOI over the binning."""
+        return max(self.active_height_px // max(int(self.binning_y), 1), 1)
 
     @property
     def max_frame_rate_hz(self) -> float:
@@ -662,6 +700,7 @@ def _apply_optics_overlays(cfg: HardwareConfig) -> None:
     # overlays above and never affects the optics signature.
     if _camera_aoi:
         cfg.aoi_width_px, cfg.aoi_height_px = _camera_aoi
+    cfg.binning_x, cfg.binning_y = _camera_binning
 
 
 def invalidate_hardware_config() -> None:
@@ -675,7 +714,7 @@ def invalidate_hardware_config() -> None:
 
 
 def set_camera_aoi(width: int, height: int) -> None:
-    """Record the live camera AOI (pixels) and refresh FOV-derived values.
+    """Record the live camera AOI (SENSOR pixels) and refresh FOV-derived values.
 
     Called by the camera service whenever it learns the active image size
     (first live frame, or an explicit IMAGE_SIZE_GET) — this captures AOI
@@ -699,8 +738,26 @@ def set_camera_aoi(width: int, height: int) -> None:
 
 
 def get_camera_aoi() -> Optional["tuple[int, int]"]:
-    """Return the last-known live camera AOI (width, height) in px, or None."""
+    """Return the last-known live camera AOI (width, height) in SENSOR px, or None."""
     return _camera_aoi
+
+
+def set_camera_binning(horizontal: int, vertical: int) -> None:
+    """Record the camera's binning and refresh the values derived from it.
+
+    Called by the camera service whenever it reads or sets the binning. No-op
+    when unchanged or not positive.
+    """
+    global _camera_binning
+    try:
+        h, v = int(horizontal), int(vertical)
+    except (TypeError, ValueError):
+        return
+    if h <= 0 or v <= 0 or _camera_binning == (h, v):
+        return
+    _camera_binning = (h, v)
+    logger.info("Camera binning is %dx%d", h, v)
+    invalidate_hardware_config()
 
 
 # ---------------------------------------------------------------------------

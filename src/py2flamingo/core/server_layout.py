@@ -87,6 +87,8 @@ CLIENT_LOOKUPS: FrozenSet[str] = frozenset(
         # "Unknown command"), so they are not listed.
         "CAMERA_BINNING_GET",
         "CAMERA_BINNING_SET",
+        # The client's clock, reported after connecting (2026-12-01 build on).
+        "COMMON_SYSTEM_CLOCK",
         # Not DOCUMENT_LOAD or DOCUMENT_SAVE: both write on the server (LOAD
         # re-reads the file, clamps stage limits and saves the system
         # settings), and nothing here sends them yet. Settings are read with
@@ -352,9 +354,31 @@ LAYOUT_2026_11_13 = ServerLayout(
     appended_blocks=frozenset({"CAMERA"}),
 )
 
+# Server source feee7cd0d (2026-11-24) to 127e59bb9 (2026-12-01). COMMON:
+# SYSTEM_CLOCK appended at 0x1015, after DEVICE_RECOVERED; no code moved, in
+# any block. A client sends its UTC time (doubleData, seconds since 1970),
+# int32Data0 = 1 to ask the server to set its clock from it, and its computer
+# name as additional data; the server answers with the offset in doubleData,
+# int32Data0 = 1 if it set the clock, and a sentence as additional data.
+# Camera settings can now be read during live view (EXPOSURE_GET, FPS_GET,
+# IMAGE_SIZE_GET, READ_OUT_TIME_GET, BINNING_GET); earlier builds answered
+# those with zeros while live view ran. Still reports system version 3.0.0.
+LAYOUT_2026_12_01 = ServerLayout(
+    name="2026-12-01 (system clock)",
+    counts=(22, 10, 62, 7, 2, 20, 19, 9, 8, 8, 7, 4),
+    codes={**LAYOUT_2026_11_13.codes, "COMMON_SYSTEM_CLOCK": 0x1015},
+    has_metadata_document=True,
+    appended_blocks=frozenset({"CAMERA"}),
+)
+
 KNOWN_LAYOUTS: Dict[Tuple[int, ...], ServerLayout] = {
     layout.counts: layout
-    for layout in (REFERENCE, LAYOUT_2026_10_06, LAYOUT_2026_11_13)
+    for layout in (
+        REFERENCE,
+        LAYOUT_2026_10_06,
+        LAYOUT_2026_11_13,
+        LAYOUT_2026_12_01,
+    )
 }
 
 # Unsolicited notices about the instrument's boards (2026-11-13 build on).
@@ -441,7 +465,11 @@ def layout_for(version: ServerVersion) -> ServerLayout:
         has_metadata_document=(
             version.counts[meta] == LAYOUT_2026_10_06.counts[meta]
             and inherited.get("META_DATA")
-            in (LAYOUT_2026_10_06.name, LAYOUT_2026_11_13.name)
+            in (
+                LAYOUT_2026_10_06.name,
+                LAYOUT_2026_11_13.name,
+                LAYOUT_2026_12_01.name,
+            )
         ),
         recognized=False,
         appended_blocks=frozenset(appended),

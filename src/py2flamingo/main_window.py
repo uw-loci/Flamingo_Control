@@ -488,6 +488,14 @@ class MainWindow(QMainWindow):
         self.save_settings_action.triggered.connect(self._on_save_settings)
         self.conn_tests_menu.addAction(self.save_settings_action)
 
+        self.set_clock_action = QAction("Set Server &Clock from This Computer...", self)
+        self.set_clock_action.setStatusTip(
+            "Compare the microscope computer's clock with this one and set it "
+            "(server builds from 2026-12-01)"
+        )
+        self.set_clock_action.triggered.connect(self._on_set_server_clock)
+        self.conn_tests_menu.addAction(self.set_clock_action)
+
         self.conn_tests_menu.addSeparator()
         # One entry per functional area, each runnable on its own (its
         # prerequisites come along), and "All checks" for the combined run.
@@ -894,6 +902,14 @@ class MainWindow(QMainWindow):
         self.stage_repeatability_action.setEnabled(connected)
         self.frame_probe_action.setEnabled(connected)
 
+        # The binning control follows the connection and the server build.
+        viewer = self.camera_live_viewer
+        if viewer is not None and viewer.isVisible():
+            try:
+                viewer.refresh_binning()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _on_calibrate_objective(self):
         """Handle calibrate objective menu action.
 
@@ -1009,6 +1025,53 @@ class MainWindow(QMainWindow):
     def _on_save_settings(self):
         """Handle Connection Tests → Save Settings menu action."""
         self.connection_view.save_settings_to_microscope()
+
+    def _on_set_server_clock(self):
+        """Connection Tests > Set Server Clock: report the offset, ask, then set."""
+        connection = getattr(self.app, "connection_service", None)
+        result = connection.sync_server_clock(set_clock=False) if connection else None
+        if result is None:
+            QMessageBox.information(
+                self,
+                "Set Server Clock",
+                "This server build has no clock command (it was added in the "
+                "2026-12-01 build), or it did not answer.",
+            )
+            return
+        offset = result["offset_s"]
+        where = "behind" if offset >= 0 else "ahead of"
+        if abs(offset) <= 2.0:
+            QMessageBox.information(
+                self,
+                "Set Server Clock",
+                f"The server clock is within 2 s of this computer "
+                f"({abs(offset):.1f} s {where}). Nothing to set.",
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "Set Server Clock",
+            f"The server clock is {_duration_text(abs(offset))} {where} this "
+            f"computer.\n\nSet the server clock from this computer's clock? "
+            f"Check that this computer's own date and time are right first. "
+            f"The server only does this while idle and with no other client "
+            f"connected.",
+        )
+        if answer != QMessageBox.Yes:
+            return
+        result = connection.sync_server_clock(set_clock=True)
+        if result is None:
+            QMessageBox.warning(self, "Set Server Clock", "The server did not answer.")
+        elif result["was_set"]:
+            QMessageBox.information(
+                self, "Set Server Clock", f"Server clock set ({result['reply']})."
+            )
+        else:
+            QMessageBox.warning(
+                self,
+                "Set Server Clock",
+                f"The server did not set its clock: {result['reply']}.",
+            )
 
     # ========== Extensions Menu Handlers ==========
 
@@ -1742,3 +1805,14 @@ class MainWindow(QMainWindow):
 
         # Quit the application to ensure clean exit
         QApplication.quit()
+
+
+def _duration_text(seconds: float) -> str:
+    """``"7 h 21 min"``, ``"3 min 5 s"``, ``"12.4 s"``."""
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    total = int(round(seconds))
+    hours, minutes, secs = total // 3600, (total % 3600) // 60, total % 60
+    if hours:
+        return f"{hours} h {minutes} min"
+    return f"{minutes} min {secs} s"

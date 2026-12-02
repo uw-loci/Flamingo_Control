@@ -59,7 +59,7 @@ class StageRepeatabilityRefusesAnUnknownPixelSize(unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         dlg._latest_frame = np.zeros((8, 8), dtype=np.uint16)
         with patch(
-            "py2flamingo.configs.fov.effective_pixel_size_um", return_value=None
+            "py2flamingo.configs.fov.image_pixel_size_um", return_value=None
         ), patch.object(mod.QMessageBox, "warning") as warn, patch.object(
             mod, "_RepeatabilityWorker"
         ) as worker:

@@ -303,6 +303,8 @@ class MVCConnectionService:
         want: int,
         additional: bytes = b"",
         timeout: float = 3.0,
+        params: Optional[List[int]] = None,
+        value: float = 0.0,
     ) -> Tuple[bytes, bytes]:
         """Send one command and wait for the frame with code ``want``.
 
@@ -317,7 +319,10 @@ class MVCConnectionService:
         if self._command_socket is None:
             raise RuntimeError("Not connected to microscope")
         packet = self.encoder.encode_command(
-            code=code, additional_data_size=len(additional)
+            code=code,
+            params=params,
+            value=value,
+            additional_data_size=len(additional),
         )
         if self.has_async_reader:
             message = self.send_command_async(packet + additional, want, timeout)
@@ -405,6 +410,70 @@ class MVCConnectionService:
                 f"blocks will be refused until Flamingo_Control is updated for it."
             )
         self._watch_device_notices(layout)
+        self.server_clock = None
+        if "COMMON_SYSTEM_CLOCK" in layout.codes:
+            self.sync_server_clock(set_clock=False)
+
+    def sync_server_clock(self, set_clock: bool = False) -> Optional[Dict[str, Any]]:
+        """Report this computer's clock to the server (2026-12-01 build on).
+
+        SYSTEM_CLOCK carries our UTC time (doubleData, seconds since 1970) and
+        our computer name; ``set_clock`` (int32Data0 = 1) asks the server to
+        set its own clock from it. The server has no internet on the rigs, so
+        its clock drifts, and the dated folder it saves each acquisition into
+        takes that time. The server sets its clock only when it is idle, this
+        is the only client connected, the offset is over 2 s and its deploy
+        user may run ``date`` without a password; otherwise it says why not.
+
+        Returns ``{"offset_s", "was_set", "reply"}`` (offset = our clock minus
+        the server's, so positive means the server is behind), also kept in
+        ``server_clock``; None when the server lacks the command or does not
+        answer. Never raises.
+        """
+        import platform
+
+        from py2flamingo.core.frames import parse_frame
+
+        layout = server_layout.active()
+        code = layout.codes.get("COMMON_SYSTEM_CLOCK") if layout else None
+        if code is None:
+            return None
+        name = (platform.node() or "Flamingo_Control").encode("utf-8", "replace")
+        try:
+            frame, extra = self._exchange_frames(
+                code,
+                want=code,
+                additional=name,
+                params=[0, 0, 0, 1 if set_clock else 0, 0, 0, 0],
+                value=time.time(),
+            )
+            reply = parse_frame(frame)
+        except Exception as e:
+            self.logger.warning(f"Server clock: no answer ({e})")
+            return None
+        result = {
+            "offset_s": float(reply.value),
+            "was_set": reply.int32_data0 == 1,
+            "reply": extra.decode("utf-8", errors="replace")
+            .replace("\x00", "")
+            .strip(),
+        }
+        self.server_clock = result
+        offset = result["offset_s"]
+        text = (
+            f"Server clock: {abs(offset):.1f} s "
+            f"{'behind' if offset >= 0 else 'ahead of'} this computer "
+            f"({result['reply']})"
+        )
+        # Past a minute the dated save folders are visibly mislabeled.
+        if abs(offset) > 60 and not result["was_set"]:
+            self.logger.warning(
+                text + ". Tools > Connection Tests > Set Server Clock from This "
+                "Computer sets it."
+            )
+        else:
+            self.logger.info(text)
+        return result
 
     def _watch_device_notices(self, layout) -> None:
         """Log the server's board notices (2026-11-13 build on).

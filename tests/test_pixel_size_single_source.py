@@ -88,6 +88,9 @@ class TestOnlyOneSourceOfPixelSize:
             "get_hardware_config",
             lambda: SimpleNamespace(
                 effective_pixel_size_um=1.0475,
+                image_pixel_size_um=1.0475,
+                binning_x=1,
+                binning_y=1,
                 optics_source="calibration",
                 pixel_size_override_um=1.0475,
             ),
@@ -145,6 +148,9 @@ class TestOnlyOneSourceOfPixelSize:
             "get_hardware_config",
             lambda: SimpleNamespace(
                 effective_pixel_size_um=1.0475,
+                image_pixel_size_um=1.0475,
+                binning_x=1,
+                binning_y=1,
                 optics_source="scope",
                 pixel_size_override_um=None,
             ),
@@ -268,6 +274,9 @@ class TestTheResolverDoesNotTalkToTheScopeNeedlessly:
             "get_hardware_config",
             lambda: SimpleNamespace(
                 effective_pixel_size_um=1.0475,
+                image_pixel_size_um=1.0475,
+                binning_x=1,
+                binning_y=1,
                 optics_source="scope",
                 pixel_size_override_um=None,
             ),
@@ -301,6 +310,9 @@ class TestTheResolverDoesNotTalkToTheScopeNeedlessly:
             "get_hardware_config",
             lambda: SimpleNamespace(
                 effective_pixel_size_um=1.0475,
+                image_pixel_size_um=1.0475,
+                binning_x=1,
+                binning_y=1,
                 optics_source="scope",
                 pixel_size_override_um=None,
             ),

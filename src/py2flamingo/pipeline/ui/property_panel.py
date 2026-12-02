@@ -1074,7 +1074,7 @@ class PropertyPanel(QWidget):
                 widget_type="float",
                 current_value=float(cfg.get("pixel_size_um", 0.406)),
                 parsed_value=(
-                    float(getattr(hw, "effective_pixel_size_um", 0.406))
+                    float(getattr(hw, "image_pixel_size_um", 0.406))
                     if hw
                     else float(cfg.get("pixel_size_um", 0.406))
                 ),

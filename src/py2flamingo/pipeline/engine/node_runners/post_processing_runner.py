@@ -52,7 +52,7 @@ class PostProcessingRunner(AbstractNodeRunner):
         try:
             from py2flamingo.configs.config_loader import get_hardware_config
 
-            _default_pixel_um = get_hardware_config().effective_pixel_size_um
+            _default_pixel_um = get_hardware_config().image_pixel_size_um
         except Exception:
             _default_pixel_um = 0.406
         config = StitchingConfig(

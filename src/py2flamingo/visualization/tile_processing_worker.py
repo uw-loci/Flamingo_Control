@@ -289,7 +289,7 @@ class TileProcessingWorker(QObject):
         try:
             from py2flamingo.configs.config_loader import get_hardware_config
 
-            base_px_um = get_hardware_config().effective_pixel_size_um
+            base_px_um = get_hardware_config().image_pixel_size_um
             px_um_x = base_px_um * orig_w / W
             px_um_y = base_px_um * orig_h / H
         except Exception:

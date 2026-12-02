@@ -34,6 +34,11 @@ def _reset_module_state():
     stage_motion_gate._stop_hooks.clear()
     server_stage_limits.clear()
     stage_command_dedup.reset()
+    from py2flamingo.configs import config_loader
+
+    if config_loader._camera_binning != (1, 1):
+        config_loader._camera_binning = (1, 1)
+        config_loader.invalidate_hardware_config()
 
 
 class _ResettingResult(unittest.TextTestResult):
