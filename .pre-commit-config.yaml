@@ -14,3 +14,17 @@ repos:
     rev: 7.3.0
     hooks:
       - id: flake8
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=1500"]
+
+  - repo: local
+    hooks:
+      - id: no-rig-output
+        name: no files written by the running app
+        entry: python scripts/check_no_rig_output.py
+        language: python
+        types: [file]

@@ -219,3 +219,9 @@ microscope_settings/*_optics_guard.json
 /verification/
 microscope_settings/SystemMetaData.txt
 microscope_settings/progress_timing_cache.json
+
+# Image data is never source. A report folder saved inside the checkout, or a
+# snapshot saved next to the code, must not reach a commit.
+*.tif
+*.tiff
+*.raw
