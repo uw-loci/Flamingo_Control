@@ -38,6 +38,7 @@ from PyQt5.QtWidgets import (
 from py2flamingo.models.data.pixel_calibration_models import PixelCalibration
 from py2flamingo.services.pixel_calibration_service import PixelCalibrationService
 from py2flamingo.services.window_geometry_manager import PersistentDialog
+from py2flamingo.views.widgets.unit_field import with_unit
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +150,8 @@ class PixelCalibratorDialog(PersistentDialog):
         self._move_spin = QDoubleSpinBox()
         self._move_spin.setRange(0.1, 5000.0)
         self._move_spin.setValue(50.0)
-        self._move_spin.setSuffix(" µm nominal move")
         self._move_spin.setEnabled(False)
-        form.addRow("Move size:", self._move_spin)
+        form.addRow("Move size:", with_unit(self._move_spin, "µm"))
         self._quality_spin = QDoubleSpinBox()
         self._quality_spin.setRange(0.0, 1.0)
         self._quality_spin.setSingleStep(0.05)
@@ -161,18 +161,16 @@ class PixelCalibratorDialog(PersistentDialog):
             "the moved frame for a step to be used. Real samples typically score "
             "~0.5–0.7; lower this if good steps are being dropped."
         )
-        form.addRow("Min quality:", self._quality_spin)
+        form.addRow("Min quality:", with_unit(self._quality_spin, "(0 to 1)"))
         self._settle_spin = QDoubleSpinBox()
         self._settle_spin.setRange(0.0, 5.0)
         self._settle_spin.setSingleStep(0.1)
         self._settle_spin.setValue(0.5)
-        self._settle_spin.setSuffix(" s settle")
-        form.addRow("Settle:", self._settle_spin)
+        form.addRow("Settle:", with_unit(self._settle_spin, "s"))
         self._max_move_spin = QDoubleSpinBox()
         self._max_move_spin.setRange(0.0, 20000.0)
         self._max_move_spin.setSingleStep(50.0)
         self._max_move_spin.setValue(600.0)
-        self._max_move_spin.setSuffix(" µm max move")
         self._max_move_spin.setToolTip(
             "Hard ceiling on how far the sweep moves the stage from its start "
             "position. The sweep only pushes content toward the edge of the SAME "
@@ -180,16 +178,15 @@ class PixelCalibratorDialog(PersistentDialog):
             "pathological case where a stale pixel-size guess would over-size the "
             "first move. 0 = no cap."
         )
-        form.addRow("Max move:", self._max_move_spin)
+        form.addRow("Max move:", with_unit(self._max_move_spin, "µm (0 = no cap)"))
         self._frames_spin = QSpinBox()
         self._frames_spin.setRange(1, 16)
         self._frames_spin.setValue(3)
-        self._frames_spin.setSuffix(" frames")
         self._frames_spin.setToolTip(
             "Frames averaged at each position to cut shot noise (only helps if "
             "the live feed delivers fresh frames between grabs)."
         )
-        form.addRow("Average:", self._frames_spin)
+        form.addRow("Average:", with_unit(self._frames_spin, "frames per position"))
         self._refine_check = QCheckBox("Two-stage refine (track large moves)")
         self._refine_check.setChecked(True)
         self._refine_check.setToolTip(
