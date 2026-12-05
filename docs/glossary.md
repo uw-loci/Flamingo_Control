@@ -121,7 +121,7 @@ tool. Keep the name and, if it is misleading, document it where it is defined.
   `pixel_calibration.json`, `webcam_calibration.json`, `optics_guard.json`,
   `drive_mappings.json`, `session_paths.json`, `acquisition_timing_history.json`,
   `progress_timing_cache.json`, `led_2d_overview_settings.json`, `benchmark_results.json`,
-  `stitch_metadata.json`, pipeline files (`format_version`, node types, config keys), and
+  `stitching_configuration.json` (`stitch_metadata.json` up to stitcher 0.14.1; both are read), pipeline files (`format_version`, node types, config keys), and
   every file under `src/py2flamingo/configs/`.
 - Each dialog's saved `ui_state` dict keys (for example the Z-stack panel's `z_step_um`).
 - 3D session (`session_manager`) and LED overview session (`zarr_2d_session`) metadata keys.

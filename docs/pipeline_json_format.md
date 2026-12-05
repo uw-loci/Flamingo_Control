@@ -367,7 +367,7 @@ method's main failure mode.
 | Belt and braces | `combined` | The **union** of the variance and edge selections, not a consensus. |
 
 The Property Panel offers an Import button to populate `tiles_x` / `tiles_y` /
-`image_path` from a stitched dataset's `stitch_metadata.json`.
+`image_path` from a stitched dataset's `stitching_configuration.json`.
 
 ### POST_PROCESSING
 
@@ -391,7 +391,7 @@ inside `run()`, so non-stitching pipelines won't pull in `pyimagej` or
 |-----|------|---------|-------------|
 | `acquisition_dir` | string | `""` | Path to raw acquisition (overridden by input port if connected) |
 | `output_dir` | string | `""` | Stitched output dir (defaults to `<acquisition_dir>/stitched`) |
-| `pixel_size_um` | float | **the resolved `effective_pixel_size_um` for this microscope**; `0.406` only if that lookup fails | XY voxel size in µm. `0.406` was the old 16× value and survives only as a last-resort fallback, so a reader on a different objective cannot predict their number from this table. **Set it explicitly for a reproducible run.** Auto-importable from a stitched dataset's `stitch_metadata.json`. |
+| `pixel_size_um` | float | **the resolved `effective_pixel_size_um` for this microscope**; `0.406` only if that lookup fails | XY voxel size in µm. `0.406` was the old 16× value and survives only as a last-resort fallback, so a reader on a different objective cannot predict their number from this table. **Set it explicitly for a reproducible run.** Auto-importable from a stitched dataset's `stitching_configuration.json`. |
 | `z_step_um` | float | `0.0` | Z step (`0` = derive from metadata) |
 | `destripe` | bool | `false` | Apply PyStripe artifact correction |
 | `illumination_fusion` | string | `"max"` | `max`, `mean`, or `leonardo` |

@@ -13,7 +13,7 @@ Covers two robustness fixes in the "Load Stitched" path:
 
 The .ims tests synthesize a standard Imaris HDF5 layout with h5py (no
 PyImarisWriter needed): ``/DataSet/ResolutionLevel N/TimePoint 0/Channel C/Data``
-with ``ImageSizeX/Y/Z`` attrs and edge padding, plus a v2 stitch_metadata.json.
+with ``ImageSizeX/Y/Z`` attrs and edge padding, plus a v2 stitching_configuration.json.
 """
 
 from __future__ import annotations
@@ -127,7 +127,7 @@ def _write_metadata(
         "channel_ids": channel_ids,
         "origin_um": list(origin_zyx),
     }
-    (output_dir / "stitch_metadata.json").write_text(json.dumps(meta))
+    (output_dir / "stitching_configuration.json").write_text(json.dumps(meta))
 
 
 def test_load_ims_picks_coarse_level_and_scales_voxel(tmp_path):

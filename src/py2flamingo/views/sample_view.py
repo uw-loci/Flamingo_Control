@@ -51,6 +51,7 @@ from PyQt5.QtWidgets import (
 
 from py2flamingo.resources import get_app_icon
 from py2flamingo.services.window_geometry_manager import PersistentDialog
+from py2flamingo.visualization.stitch_metadata_file import find_stitch_metadata
 from py2flamingo.visualization.tile_processing_worker import (
     TileFrameBuffer,
     TileProcessingWorker,
@@ -3456,7 +3457,7 @@ class SampleView(QWidget):
         viewer — independent of the display-cache chamber bounds.
 
         Shared by the Load Stitched button and stitching dialog completion.
-        Searches for stitch_metadata.json in the given directory, its parent,
+        Searches for stitching_configuration.json in the given directory, its parent,
         and immediate subdirectories so the user can select the stitched output
         folder, a parent folder, or an individual .ome.zarr channel folder.
         """
@@ -3466,7 +3467,7 @@ class SampleView(QWidget):
             QMessageBox.warning(self, "Not Ready", "3D viewer not initialized.")
             return
 
-        # Find stitch_metadata.json — check selected dir, parent, and children
+        # Find stitching_configuration.json — check selected dir, parent, and children
         selected = Path(dir_path)
         output_dir = None
         for candidate in [
@@ -3474,18 +3475,20 @@ class SampleView(QWidget):
             selected.parent,
             *[d for d in selected.iterdir() if d.is_dir()],
         ]:
-            if (candidate / "stitch_metadata.json").exists():
+            if find_stitch_metadata(candidate) is not None:
                 output_dir = candidate
                 break
 
         if output_dir is None:
-            self.logger.error(f"stitch_metadata.json not found in or near: {dir_path}")
+            self.logger.error(
+                f"stitching_configuration.json not found in or near: {dir_path}"
+            )
             QMessageBox.warning(
                 self,
                 "Metadata Not Found",
-                f"stitch_metadata.json not found in:\n{dir_path}\n\n"
+                f"stitching_configuration.json not found in:\n{dir_path}\n\n"
                 "Select the stitching output folder that contains\n"
-                "stitch_metadata.json and the .ome.zarr channel folders.",
+                "stitching_configuration.json and the .ome.zarr channel folders.",
             )
             return
 
@@ -3500,7 +3503,7 @@ class SampleView(QWidget):
         # Estimate file size for the status message
         import json
 
-        meta_path = output_dir / "stitch_metadata.json"
+        meta_path = find_stitch_metadata(output_dir)
         metadata = json.loads(meta_path.read_text())
         # Provenance for the connect-time reload prompt: prefer a microscope name
         # recorded in the metadata, else attribute to the active scope at load.
@@ -3524,8 +3527,8 @@ class SampleView(QWidget):
 
             # Check if the metadata's store_path exists; if not, let user choose
             store_override = None
-            meta_path = output_dir / "stitch_metadata.json"
-            if meta_path.exists():
+            meta_path = find_stitch_metadata(output_dir)
+            if meta_path is not None:
                 import json as _json
 
                 _meta = _json.loads(meta_path.read_text())

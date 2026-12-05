@@ -29,6 +29,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from py2flamingo.visualization.stitch_metadata_file import (
+    STITCH_METADATA_NAME,
+    find_stitch_metadata,
+)
+
 logger = logging.getLogger(__name__)
 
 # Try to import zarr - it's optional
@@ -964,30 +969,30 @@ def load_stitched_volume(
 
     Args:
         output_dir: Path to the stitching output directory containing
-                    stitch_metadata.json and .ome.zarr stores
+                    stitching_configuration.json and .ome.zarr stores
         voxel_storage: Optional — used only to read display_voxel_size and
                        chamber_origin for coordinate mapping.  May be None.
         store_override: If provided, use this file instead of the one
-                        referenced in stitch_metadata.json.
+                        referenced in stitching_configuration.json.
 
     Returns:
         dict with keys:
             channels (list[dict]): Per-channel info with keys:
                 ch_id (int), volume (np.ndarray), origin_um (np.ndarray),
                 voxel_size_um (np.ndarray)
-            metadata (dict): Raw stitch_metadata.json content
+            metadata (dict): Raw stitching_configuration.json content
 
     Raises:
-        FileNotFoundError: If stitch_metadata.json not found
+        FileNotFoundError: If stitching_configuration.json not found
         RuntimeError: If zarr is not available
     """
     if not ZARR_AVAILABLE:
         raise RuntimeError("zarr not available. Install with: pip install zarr")
 
     output_dir = Path(output_dir)
-    meta_path = output_dir / "stitch_metadata.json"
-    if not meta_path.exists():
-        raise FileNotFoundError(f"stitch_metadata.json not found in {output_dir}")
+    meta_path = find_stitch_metadata(output_dir)
+    if meta_path is None:
+        raise FileNotFoundError(f"{STITCH_METADATA_NAME} not found in {output_dir}")
 
     metadata = json.loads(meta_path.read_text())
     native_voxel = metadata["voxel_size_um"]  # {"z": ..., "y": ..., "x": ...}

@@ -252,13 +252,13 @@ class TestSampleViewDataAutofill(unittest.TestCase):
 
 
 class TestOverviewAnalysisAutofill(unittest.TestCase):
-    """OVERVIEW_ANALYSIS: stitch_metadata.json → tiles_x/tiles_y/image_path."""
+    """OVERVIEW_ANALYSIS: stitching_configuration.json → tiles_x/tiles_y/image_path."""
 
     def test_round_trip_metadata_json(self):
         import json as _json
 
         with tempfile.TemporaryDirectory() as td:
-            meta_path = Path(td) / "stitch_metadata.json"
+            meta_path = Path(td) / "stitching_configuration.json"
             meta_path.write_text(
                 _json.dumps(
                     {

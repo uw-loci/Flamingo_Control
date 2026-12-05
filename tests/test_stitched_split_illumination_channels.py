@@ -1,7 +1,7 @@
 """Split-illumination stitched output must load into the viewer.
 
 Reported: selecting a folder containing a stitched `.ims` plus its
-`stitch_metadata.json` reported success while loading nothing —
+`stitching_configuration.json` reported success while loading nothing —
 
     Stitched Data Loaded
     Loaded 0 channel(s): []

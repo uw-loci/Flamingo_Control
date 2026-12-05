@@ -36,6 +36,7 @@ from py2flamingo.pipeline.models.python_function import (
     validate_code,
 )
 from py2flamingo.views.widgets.colors import ERROR_COLOR
+from py2flamingo.visualization.stitch_metadata_file import STITCH_METADATA_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -1134,14 +1135,14 @@ class PropertyPanel(QWidget):
         self.show_node(self._current_node.id)
 
     # ------------------------------------------------------------------ #
-    # OVERVIEW_ANALYSIS: tiles_x/tiles_y/image_path from stitch_metadata.json.
+    # OVERVIEW_ANALYSIS: tiles_x/tiles_y/image_path from stitching_configuration.json.
     # ------------------------------------------------------------------ #
 
     def _add_overview_analysis_import_button(self, node: PipelineNode):
-        btn = QPushButton("\U0001f4c4 Import from stitch_metadata.json…")
+        btn = QPushButton("\U0001f4c4 Import from stitching_configuration.json…")
         btn.setToolTip(
             "Pull tile grid dimensions and image path from a stitched dataset's "
-            "stitch_metadata.json (v2 format)."
+            "stitching_configuration.json (v2 format)."
         )
         btn.setStyleSheet("QPushButton { padding: 6px 12px; }")
         btn.clicked.connect(self._on_overview_analysis_import_clicked)
@@ -1153,9 +1154,10 @@ class PropertyPanel(QWidget):
             return
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Import from stitch_metadata.json",
+            "Import from stitching_configuration.json",
             "",
-            "Stitch metadata (stitch_metadata.json);;JSON files (*.json);;All files (*)",
+            f"Stitched output ({' '.join(STITCH_METADATA_NAMES)});;"
+            "JSON files (*.json);;All files (*)",
         )
         if not path:
             return
