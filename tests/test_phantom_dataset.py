@@ -131,6 +131,7 @@ class TestRawAcquisition(unittest.TestCase):
             )
             cfg = StitchingConfig.with_yaml_defaults()
             cfg.skip_registration = True  # stage-position fusion; no phase corr
+            cfg.auto_pixel_size = True  # from the dataset's recorded objective
             cfg.output_format = "ome-tiff"
             out = StitchingPipeline(cfg).run(acq, acq / "stitched")
             tifs = [

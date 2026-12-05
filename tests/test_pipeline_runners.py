@@ -1022,7 +1022,7 @@ class TestPostProcessingRunner(unittest.TestCase):
                 pp = create_node(
                     NodeType.POST_PROCESSING,
                     name="PP",
-                    config={"acquisition_dir": "/wrong/path"},
+                    config={"acquisition_dir": "/wrong/path", "pixel_size_um": 0.5},
                 )
                 p.add_node(src)
                 p.add_node(pp)
@@ -1073,6 +1073,7 @@ class TestPostProcessingRunner(unittest.TestCase):
                     NodeType.POST_PROCESSING,
                     config={
                         "acquisition_dir": str(acq),
+                        "pixel_size_um": 0.5,
                         "channels": "abc,def",  # not parseable as ints
                     },
                 )

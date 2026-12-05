@@ -391,7 +391,7 @@ inside `run()`, so non-stitching pipelines won't pull in `pyimagej` or
 |-----|------|---------|-------------|
 | `acquisition_dir` | string | `""` | Path to raw acquisition (overridden by input port if connected) |
 | `output_dir` | string | `""` | Stitched output dir (defaults to `<acquisition_dir>/stitched`) |
-| `pixel_size_um` | float | **the resolved `effective_pixel_size_um` for this microscope**; `0.406` only if that lookup fails | XY voxel size in µm. `0.406` was the old 16× value and survives only as a last-resort fallback, so a reader on a different objective cannot predict their number from this table. **Set it explicitly for a reproducible run.** Auto-importable from a stitched dataset's `stitching_configuration.json`. |
+| `pixel_size_um` | float | `0.0` | XY pixel size in µm. `0` (what the editor seeds) = derive it from the acquisition's objective and camera binning; the node stops with an error if the data records neither. There is no fallback value. A nonzero value is used as typed. Pipelines saved before 2026-12-05 may hold `0.406` or another seeded value, which still counts as typed: set it to `0` to derive it. Auto-importable from a stitched dataset's `stitching_configuration.json`. |
 | `z_step_um` | float | `0.0` | Z step (`0` = derive from metadata) |
 | `destripe` | bool | `false` | Apply PyStripe artifact correction |
 | `illumination_fusion` | string | `"max"` | `max`, `mean`, or `leonardo` |

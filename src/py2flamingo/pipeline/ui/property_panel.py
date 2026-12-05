@@ -183,9 +183,9 @@ _CONFIG_HELP: Dict[Tuple[NodeType, str], str] = {
         "run: nothing reports it afterwards."
     ),
     (NodeType.POST_PROCESSING, "pixel_size_um"): (
-        "XY voxel size in micrometres. Leave as prefilled to use this "
-        "microscope's resolved pixel size; 0.406 is an old 16x value kept only "
-        "as a fallback. Set it explicitly for a reproducible run."
+        "XY pixel size in micrometers. Leave at 0 to take it from the "
+        "acquisition's objective and camera binning; the node stops if the "
+        "data records neither. Type a value only if the recorded one is wrong."
     ),
     (NodeType.POST_PROCESSING, "z_step_um"): (
         "Z step in micrometres. Leave at 0 to read it from the acquisition's "
@@ -445,7 +445,7 @@ _CONFIG_SCHEMAS: Dict[NodeType, list] = {
             "",
         ),
         ("_voxel_header", "Voxel Geometry", "header", ""),
-        ("pixel_size_um", "Pixel Size (\u00b5m)", "float", 0.406),
+        ("pixel_size_um", "Pixel Size (\u00b5m, 0=auto)", "float", 0.0),
         ("z_step_um", "Z Step (\u00b5m, 0=auto)", "float", 0.0),
         ("_preprocess_header", "Preprocessing", "header", ""),
         ("destripe", "Destripe (PyStripe)", "bool", False),
@@ -1073,11 +1073,9 @@ class PropertyPanel(QWidget):
                 key="pixel_size_um",
                 label="Pixel Size (µm)",
                 widget_type="float",
-                current_value=float(cfg.get("pixel_size_um", 0.406)),
-                parsed_value=(
-                    float(getattr(hw, "image_pixel_size_um", 0.406))
-                    if hw
-                    else float(cfg.get("pixel_size_um", 0.406))
+                current_value=float(cfg.get("pixel_size_um", 0.0)),
+                parsed_value=float(
+                    hw.image_pixel_size_um if hw else cfg.get("pixel_size_um", 0.0)
                 ),
             ),
             FieldSpec(
