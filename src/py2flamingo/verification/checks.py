@@ -517,7 +517,7 @@ def t0_binning(ctx: RunContext) -> None:
 
 @check(
     "t0.clock",
-    "The server reports its clock offset (2026-12-01 build on)",
+    "The server reports its clock offset (2026-11-24 build on)",
     Tier.READ_ONLY,
     area="server",
     after=("t0.connect",),
@@ -526,7 +526,7 @@ def t0_binning(ctx: RunContext) -> None:
 def t0_clock(ctx: RunContext) -> None:
     """SYSTEM_CLOCK with int32Data0 = 0 only reports: the server answers with
     the offset (this computer minus the server, seconds) in doubleData,
-    int32Data0 = 0 (not set) and a sentence. Builds before 2026-12-01 do not
+    int32Data0 = 0 (not set) and a sentence. Builds before 2026-11-24 do not
     have the command (SKIPPED). The clock is never set by this check."""
     ctx.code("COMMON_SYSTEM_CLOCK")  # Skipped on a build without it
     result = ctx.connection.sync_server_clock(set_clock=False)

@@ -1177,7 +1177,7 @@ class SyntheticMicroscope:
         """doubleData = the client's UTC time, int32Data0 = 1 to set the clock
         from it, additional data = the client's name. The reply carries the
         offset in doubleData, int32Data0 = 1 if the clock was set, and a
-        sentence (ControlServer::systemClock, 2026-12-01 build)."""
+        sentence (ControlServer::systemClock, 2026-11-24 build)."""
         offset = self.clock_behind_s
         asked = len(params) > 3 and int(params[3]) == 1
         name = (additional or b"").decode("utf-8", "replace") or "unnamed"

@@ -87,7 +87,7 @@ CLIENT_LOOKUPS: FrozenSet[str] = frozenset(
         # "Unknown command"), so they are not listed.
         "CAMERA_BINNING_GET",
         "CAMERA_BINNING_SET",
-        # The client's clock, reported after connecting (2026-12-01 build on).
+        # The client's clock, reported after connecting (2026-11-24 build on).
         "COMMON_SYSTEM_CLOCK",
         # Not DOCUMENT_LOAD or DOCUMENT_SAVE: both write on the server (LOAD
         # re-reads the file, clamps stage limits and saves the system
@@ -363,8 +363,10 @@ LAYOUT_2026_11_13 = ServerLayout(
 # Camera settings can now be read during live view (EXPOSURE_GET, FPS_GET,
 # IMAGE_SIZE_GET, READ_OUT_TIME_GET, BINNING_GET); earlier builds answered
 # those with zeros while live view ran. Still reports system version 3.0.0.
+# Named for the day the command entered the server source (a build made on or
+# after it has this layout); the constant keeps the date the source was pulled.
 LAYOUT_2026_12_01 = ServerLayout(
-    name="2026-12-01 (system clock)",
+    name="2026-11-24 (system clock)",
     counts=(22, 10, 62, 7, 2, 20, 19, 9, 8, 8, 7, 4),
     codes={**LAYOUT_2026_11_13.codes, "COMMON_SYSTEM_CLOCK": 0x1015},
     has_metadata_document=True,

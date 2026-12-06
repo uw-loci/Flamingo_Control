@@ -418,7 +418,7 @@ class MVCConnectionService:
             self.sync_server_clock(set_clock=False)
 
     def sync_server_clock(self, set_clock: bool = False) -> Optional[Dict[str, Any]]:
-        """Report this computer's clock to the server (2026-12-01 build on).
+        """Report this computer's clock to the server (2026-11-24 build on).
 
         SYSTEM_CLOCK carries our UTC time (doubleData, seconds since 1970) and
         our computer name; ``set_clock`` (int32Data0 = 1) asks the server to

@@ -2,7 +2,7 @@
 
 Binning is set on the camera (server builds from 2026-11-13); the app keeps
 the AOI and the tile field of view in sensor pixels, so a tile grid planned at
-1x1 is the same grid at 2x2. The clock command is from the 2026-12-01 build.
+1x1 is the same grid at 2x2. The clock command is from the 2026-11-24 build.
 """
 
 from __future__ import annotations

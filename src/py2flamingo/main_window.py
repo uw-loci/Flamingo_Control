@@ -491,7 +491,7 @@ class MainWindow(QMainWindow):
         self.set_clock_action = QAction("Set Server &Clock from This Computer...", self)
         self.set_clock_action.setStatusTip(
             "Compare the microscope computer's clock with this one and set it "
-            "(server builds from 2026-12-01)"
+            "(server builds from 2026-11-24)"
         )
         self.set_clock_action.triggered.connect(self._on_set_server_clock)
         self.conn_tests_menu.addAction(self.set_clock_action)
@@ -1035,7 +1035,7 @@ class MainWindow(QMainWindow):
                 self,
                 "Set Server Clock",
                 "This server build has no clock command (it was added in the "
-                "2026-12-01 build), or it did not answer.",
+                "2026-11-24 build), or it did not answer.",
             )
             return
         offset = result["offset_s"]
