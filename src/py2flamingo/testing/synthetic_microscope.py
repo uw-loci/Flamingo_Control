@@ -377,6 +377,8 @@ class SyntheticMicroscope:
         #: a set request zeroes it, as the server does when idle.
         self.clock_behind_s = 0.0
         self.clock_set_from: Optional[str] = None
+        #: False to model a server that sends no UI_SET_GAUGE_VALUE progress.
+        self.send_gauge_value = True
         self.light_sheet = {"mode": 0, "line_time_ns": 44364, "lines": 40, "delay": 0}
         #: Lasers present (UI numbers) and their power in percent.
         self.lasers = dict(SYNTHETIC_LASERS)
@@ -1028,12 +1030,18 @@ class SyntheticMicroscope:
             f.write(out)
 
     def _run_workflow(self, client, planes: int) -> None:
+        # AcquisitionBase::UpdateUIImagingStatus: the gauge size (planes), then
+        # the gauge value (frame index in int32Data0, planes in int32Data1).
         self._reply(client, 0x9003, params=[0, 0, 0, planes, 0, 0, 0])
+        if self.send_gauge_value:
+            self._reply(client, 0x9004, params=[0, 0, 0, 0, planes, 0, 0])
         saved = 0
         while saved < planes and not self._workflow_stop.is_set():
             time.sleep(1.0 / (4 * LIVE_FPS))
             saved += 1
             if saved % 10 == 0 or saved == planes:
+                if self.send_gauge_value:
+                    self._reply(client, 0x9004, params=[0, 0, 0, saved, planes, 0, 0])
                 self._reply(client, 0x9007, params=[0, 0, 0, saved, 0, 0, 0])
         if not self._workflow_stop.is_set():
             self._reply(client, 0x3014)

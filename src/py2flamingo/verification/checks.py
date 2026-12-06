@@ -516,6 +516,34 @@ def t0_binning(ctx: RunContext) -> None:
 
 
 @check(
+    "t0.clock",
+    "The server reports its clock offset (2026-12-01 build on)",
+    Tier.READ_ONLY,
+    area="server",
+    after=("t0.connect",),
+    sends=("COMMON_SYSTEM_CLOCK (report only, no set request)",),
+)
+def t0_clock(ctx: RunContext) -> None:
+    """SYSTEM_CLOCK with int32Data0 = 0 only reports: the server answers with
+    the offset (this computer minus the server, seconds) in doubleData,
+    int32Data0 = 0 (not set) and a sentence. Builds before 2026-12-01 do not
+    have the command (SKIPPED). The clock is never set by this check."""
+    ctx.code("COMMON_SYSTEM_CLOCK")  # Skipped on a build without it
+    result = ctx.connection.sync_server_clock(set_clock=False)
+    if result is None:
+        raise Failed("no answer to SYSTEM_CLOCK")
+    offset = float(result["offset_s"])
+    ctx.record("offset_s", round(offset, 3))
+    ctx.record("reply", result["reply"])
+    if offset != offset or abs(offset) == float("inf"):
+        raise Failed(f"offset is not a number: {offset!r}")
+    if result["was_set"]:
+        raise Failed("the server set its clock although it was not asked to")
+    where = "behind" if offset >= 0 else "ahead of"
+    ctx.note(f"server clock {abs(offset):.1f} s {where} this computer")
+
+
+@check(
     "t0.lasers",
     "Laser power read for every laser line",
     Tier.READ_ONLY,
@@ -668,7 +696,10 @@ def t1_roi(ctx: RunContext) -> None:
     Tier.SETTINGS,
     area="camera",
     after=("t0.state",),
-    sends=("CAMERA_LIGHT_SHEET_MODE_ON_OFF (current value)",),
+    sends=(
+        "CAMERA_LIGHT_SHEET_MODE_ON_OFF (off)",
+        "CAMERA_LIGHT_SHEET_MODE_DELAY_LINES (the value just read)",
+    ),
 )
 def t1_light_sheet(ctx: RunContext) -> None:
     """Each light-sheet SET replies with the mode, line time, lines and delay
@@ -687,6 +718,19 @@ def t1_light_sheet(ctx: RunContext) -> None:
         ctx.record("exposure_lines", lines.int0)
     if line_time is not None:
         ctx.record("line_time_ns", line_time.int0)
+    # The delay lines come back with the others (LightSheetModeDelayLineGet).
+    # Send the value just read, so nothing changes, and expect it back.
+    delay = ctx.wait_for("CAMERA_LIGHT_SHEET_MODE_DELAY_LINES", mark, timeout=2.0)
+    if delay is None:
+        raise Failed("no delay-lines frame came back with the light-sheet state")
+    ctx.record("delay_lines", delay.int0)
+    mark = ctx.tap.mark()
+    ctx.exchange("CAMERA_LIGHT_SHEET_MODE_DELAY_LINES", int0=delay.int0, reply=None)
+    after = ctx.wait_for("CAMERA_LIGHT_SHEET_MODE_DELAY_LINES", mark, timeout=5.0)
+    if after is None:
+        raise Failed("no answer to LIGHT_SHEET_MODE_DELAY_LINES")
+    if after.int0 != delay.int0:
+        raise Failed("delay lines did not read back", delay.int0, after.int0)
     ctx.note("light-sheet mode left off")
 
 
@@ -990,6 +1034,43 @@ def t2_halt(ctx: RunContext) -> None:
 
 
 # ===================================================================== T3
+
+
+@check(
+    "t3.lasers_all_off",
+    "All-lasers-off is answered for every laser line",
+    Tier.LIGHT,
+    area="light",
+    after=("t0.state", "t0.lasers"),
+    sends=("LASER_DISABLE_ALL",),
+)
+def t3_lasers_all_off(ctx: RunContext) -> None:
+    """LASER_DISABLE_ALL turns each line off in turn, and the server reports
+    each with a LASER_DISABLE (0x2006) frame carrying the line in int32Data0
+    (LaserControl::disableAll, setEnable). The app sends it as its safe state,
+    so every line in the settings must be reported. Nothing is turned on."""
+    service = _laser_led(ctx)
+    wanted = sorted(laser.index for laser in ctx.facts["lasers"])
+    mark = ctx.tap.mark()
+    if not service.disable_all_lasers():
+        raise Failed("LASER_DISABLE_ALL could not be sent")
+    answered = set()
+    for index in wanted:
+        frame = ctx.wait_for(
+            "LASER_DISABLE", mark, timeout=5.0, predicate=lambda m, i=index: m.int0 == i
+        )
+        if frame is not None:
+            answered.add(index)
+    ctx.record("lines_answered", sorted(answered))
+    missing = [i for i in wanted if i not in answered]
+    if missing:
+        raise Failed(
+            f"no LASER_DISABLE frame for laser line(s) {missing} after "
+            "LASER_DISABLE_ALL",
+            expected=wanted,
+            actual=sorted(answered),
+        )
+    ctx.note(f"lines {wanted} reported off")
 
 
 @check(
@@ -1541,6 +1622,11 @@ def t4_workflow(ctx: RunContext) -> None:
         m.int0
         for m in ctx.tap.since(mark, "rx", ctx.code("UI_IMAGES_SAVED_TO_STORAGE"))
     ]
+    # UI_SET_GAUGE_VALUE: frame index in int32Data0, the stack's plane count
+    # in int32Data1 (AcquisitionBase::UpdateUIImagingStatus). The app's
+    # progress bar is driven by these.
+    gauge = ctx.tap.since(mark, "rx", ctx.code("UI_SET_GAUGE_VALUE"))
+    ctx.record("progress_messages", len(gauge))
     exposure_after = ctx.exchange("CAMERA_EXPOSURE_GET").int0
     ctx.record("server_folder", directory)
     ctx.record("images_saved", max(saved) if saved else 0)
@@ -1556,6 +1642,13 @@ def t4_workflow(ctx: RunContext) -> None:
         problems.append(f"{max(saved) if saved else 0} of {planes} planes saved")
     if idle is None and _state(ctx) not in (IDLE, 0):
         problems.append("not idle afterwards")
+    if not gauge:
+        problems.append("no progress messages (UI_SET_GAUGE_VALUE) during the run")
+    elif not any(m.int1 == planes for m in gauge):
+        problems.append(
+            f"progress messages name {sorted({m.int1 for m in gauge})} planes, "
+            f"asked {planes}"
+        )
     if exposure_after != asked:
         problems.append(
             f"exposure {exposure_after} ms after the workflow, asked {asked} ms "

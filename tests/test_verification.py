@@ -748,3 +748,86 @@ class TestCommandLine(unittest.TestCase):
                 main(["--dry-run", "--led-percent", bad])
             self.assertEqual(caught.exception.code, 2)
         self.assertEqual(main(["--dry-run", "--led-percent", "40"]), 0)
+
+
+class TestTheFourFormerGaps(VerificationTestCase):
+    """Commands the app uses that no check looked at until 2026-12-06: the
+    clock report, all-lasers-off, the light-sheet delay lines and the
+    workflow's progress messages."""
+
+    layout = sl.LAYOUT_2026_12_01
+
+    def test_they_pass_on_a_server_that_answers_as_the_source_says(self):
+        self.scope.clock_behind_s = 26460.0
+        self.connection.sync_server_clock()
+        summary, _, by_id = self.run_tiers()
+        for cid in ("t0.clock", "t3.lasers_all_off", "t1.light_sheet", "t4.workflow"):
+            self.assertEqual(
+                by_id[cid].outcome, Outcome.PASS, f"{cid}: {by_id[cid].detail}"
+            )
+        self.assertAlmostEqual(by_id["t0.clock"].values["offset_s"], 26460.0)
+        self.assertEqual(by_id["t1.light_sheet"].values["delay_lines"], 0)
+        self.assertEqual(
+            sorted(by_id["t3.lasers_all_off"].values["lines_answered"]),
+            sorted(synth.SYNTHETIC_LASERS),
+        )
+        self.assertGreaterEqual(by_id["t4.workflow"].values["progress_messages"], 1)
+
+    def test_a_server_that_does_not_answer_the_clock_fails(self):
+        self.scope._on_system_clock = lambda *a, **k: None
+        _, _, by_id = self.run_tiers(top=Tier.READ_ONLY)
+        self.assertEqual(by_id["t0.clock"].outcome, Outcome.FAIL)
+
+    def test_a_laser_line_that_does_not_report_off_fails(self):
+        quiet = sorted(synth.SYNTHETIC_LASERS)[0]
+        original = self.scope._laser_reply
+
+        def reply(client, code, laser, **kw):
+            if not (code == 0x2006 and laser == quiet and self.scope.swallow_off):
+                original(client, code, laser, **kw)
+
+        self.scope.swallow_off = False
+        self.scope._laser_reply = reply
+        gate = self.scope._on_laser_disable_all
+
+        def disable_all(*a, **k):
+            self.scope.swallow_off = True
+            try:
+                gate(*a, **k)
+            finally:
+                self.scope.swallow_off = False
+
+        self.scope._on_laser_disable_all = disable_all
+        _, _, by_id = self.run_tiers(top=Tier.LIGHT)
+        result = by_id["t3.lasers_all_off"]
+        self.assertEqual(result.outcome, Outcome.FAIL, result.detail)
+        self.assertIn(str(quiet), result.detail)
+
+    def test_delay_lines_that_do_not_read_back_fail(self):
+        original = self.scope._on_light_sheet
+
+        def off_by_one(client, code, params, value, additional):
+            if code == 0x3032:
+                params = list(params)
+                params[3] = int(params[3]) + 1
+            original(client, code, params, value, additional)
+
+        self.scope._on_light_sheet = off_by_one
+        _, _, by_id = self.run_tiers(top=Tier.SETTINGS)
+        result = by_id["t1.light_sheet"]
+        self.assertEqual(result.outcome, Outcome.FAIL, result.detail)
+
+    def test_a_workflow_with_no_progress_messages_fails(self):
+        self.scope.send_gauge_value = False
+        _, _, by_id = self.run_tiers()
+        result = by_id["t4.workflow"]
+        self.assertEqual(result.outcome, Outcome.FAIL, result.detail)
+        self.assertIn("progress", result.detail)
+
+
+class TestTheClockCheckOnAnOlderServer(VerificationTestCase):
+    layout = sl.LAYOUT_2026_11_13
+
+    def test_it_is_skipped(self):
+        _, _, by_id = self.run_tiers(top=Tier.READ_ONLY)
+        self.assertEqual(by_id["t0.clock"].outcome, Outcome.SKIPPED)
