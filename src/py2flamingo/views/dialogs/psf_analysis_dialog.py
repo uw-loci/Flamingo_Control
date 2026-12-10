@@ -81,10 +81,13 @@ class PSFAnalysisDialog(QDialog):
         self._volume: Optional[np.ndarray] = None
         self._result = None
         self._worker: Optional[_AnalysisWorker] = None
+        self._running = False
         self._last_dir = str(Path.home())
 
         self._build_ui()
         self._prefill_from_config()
+        self._xy_um.valueChanged.connect(self._update_run_enabled)
+        self._z_um.valueChanged.connect(self._update_run_enabled)
 
     # ------------------------------------------------------------------ build
     def _build_ui(self):
@@ -104,16 +107,27 @@ class PSFAnalysisDialog(QDialog):
         params_box = QGroupBox("Parameters")
         form = QFormLayout(params_box)
         self._xy_um = QDoubleSpinBox()
-        self._xy_um.setRange(0.001, 100.0)
+        self._xy_um.setRange(0.0, 100.0)
         self._xy_um.setDecimals(4)
-        self._xy_um.setValue(0.406)
+        self._xy_um.setSpecialValueText("not set")
+        self._xy_um.setValue(0.0)
+        self._xy_um.setToolTip(
+            "Pixel size of the bead image. Filled in from the image file, or from the\n"
+            "microscope's settings; type it if neither has it. 'Run' stays grayed out\n"
+            "until it is set."
+        )
         self._xy_um.setSuffix(" µm")
         form.addRow("XY pixel size:", self._xy_um)
 
         self._z_um = QDoubleSpinBox()
-        self._z_um.setRange(0.001, 1000.0)
+        self._z_um.setRange(0.0, 1000.0)
         self._z_um.setDecimals(4)
-        self._z_um.setValue(4.0)
+        self._z_um.setSpecialValueText("not set")
+        self._z_um.setValue(0.0)
+        self._z_um.setToolTip(
+            "Z step of the bead image. Filled in from the image file; type it if the\n"
+            "file does not record it. 'Run' stays grayed out until it is set."
+        )
         self._z_um.setSuffix(" µm")
         form.addRow("Z step:", self._z_um)
 
@@ -216,7 +230,16 @@ class PSFAnalysisDialog(QDialog):
             self._xy_um.setValue(float(x_um))
         if z_um:
             self._z_um.setValue(float(z_um))
-        self._run_btn.setEnabled(True)
+        self._update_run_enabled()
+
+    def _update_run_enabled(self, *_args):
+        """Run needs an image, a pixel size and a Z step."""
+        ready = (
+            self._volume is not None
+            and self._xy_um.value() > 0
+            and self._z_um.value() > 0
+        )
+        self._run_btn.setEnabled(ready and not self._running)
 
     # -------------------------------------------------------------------- run
     def _on_run(self):
@@ -233,6 +256,7 @@ class PSFAnalysisDialog(QDialog):
             float(self._xy_um.value()),
             float(self._xy_um.value()),
         )
+        self._running = True
         self._run_btn.setEnabled(False)
         self._summary_label.setText("Running…")
         self._worker = _AnalysisWorker(self._volume, voxel, settings, parent=self)
@@ -241,13 +265,15 @@ class PSFAnalysisDialog(QDialog):
         self._worker.start()
 
     def _on_analysis_failed(self, message: str):
-        self._run_btn.setEnabled(True)
+        self._running = False
+        self._update_run_enabled()
         self._summary_label.setText("")
         QMessageBox.critical(self, "Analysis failed", message)
 
     def _on_analysis_done(self, result):
         self._result = result
-        self._run_btn.setEnabled(True)
+        self._running = False
+        self._update_run_enabled()
         self._export_btn.setEnabled(result.n_accepted > 0)
         self._populate_table(result)
         self._update_summary(result)

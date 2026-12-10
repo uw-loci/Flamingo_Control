@@ -38,9 +38,6 @@ from py2flamingo.models.data.pixel_calibration_models import (
 
 logger = logging.getLogger(__name__)
 
-# Default fallback when no better pixel-size guess is available (matches the
-# legacy stitching_config.yaml default). Used only to size the first move.
-_DEFAULT_PIXEL_UM = 0.406
 _DEFAULT_CROP = 1024
 
 
@@ -462,7 +459,8 @@ class PixelCalibrationService:
             get_position: ``(axis) -> float`` — read back an axis position (mm).
             grab_frame: ``() -> ndarray`` — current live frame.
             initial_pixel_um: rough pixel-size guess used to size the rough-pass
-                moves (defaults to 0.406 if neither this nor ``nominal_move_um``).
+                moves. One of this or ``nominal_move_um`` is required: with
+                neither, ``ValueError`` is raised before the stage moves.
             nominal_move_um: explicit rough-pass move size; overrides the guess.
             target_shift_frac: rough-pass shift as a fraction of the frame (kept
                 small so the direct correlation is reliable).
@@ -508,6 +506,12 @@ class PixelCalibrationService:
                 acc = acc + self._to_2d(grab_frame())
             return acc / n
 
+        if nominal_move_um is None and not initial_pixel_um:
+            raise ValueError(
+                "No pixel size is known to size the first move. Untick 'Auto (size from current "
+                "pixel estimate)' and set 'Move size'."
+            )
+
         ref = _avg_frame()
         if ref.ndim < 2:
             raise RuntimeError("Live frame is not a 2-D image; cannot calibrate.")
@@ -520,8 +524,7 @@ class PixelCalibrationService:
         ref_patch = self._center_patch(ref, side)
 
         if nominal_move_um is None:
-            guess = initial_pixel_um or _DEFAULT_PIXEL_UM
-            nominal_move_um = target_shift_frac * min(h, w) * guess
+            nominal_move_um = target_shift_frac * min(h, w) * initial_pixel_um
         nominal_mm = nominal_move_um / 1000.0
 
         # Guess-proof safety ceiling: cap the rough move so a stale, too-large
