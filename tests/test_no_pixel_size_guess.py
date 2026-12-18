@@ -58,11 +58,19 @@ def test_psf_analysis_starts_with_pixel_size_and_z_step_not_set(psf_dialog):
 
 
 def test_psf_analysis_cannot_run_until_both_are_set(psf_dialog):
+    from py2flamingo.psf_analysis.batch import StackInput
+
     d = psf_dialog
-    d._volume = np.zeros(
-        (4, 8, 8), np.uint16
-    )  # as if a file without voxel size was loaded
-    d._update_run_enabled()
+    # As if a file without a voxel size had been added.
+    d._stacks = [
+        StackInput(
+            "beads.tif",
+            lambda: np.zeros((4, 8, 8), np.uint16),
+            (None, None, None),
+            {"xy": "not in the file", "z": "not in the file"},
+        )
+    ]
+    d._fill_stack_table()
     assert not d._run_btn.isEnabled()
     d._xy_um.setValue(0.5)
     assert not d._run_btn.isEnabled()

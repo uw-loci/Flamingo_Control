@@ -1204,9 +1204,8 @@ class MainWindow(QMainWindow):
     def _on_psf_analysis(self):
         """Handle PSF Analysis menu action.
 
-        File-based (analyzes a bead image from disk), so it is always available —
-        no microscope connection or Sample View required. If a Sample View is
-        open, the dialog can overlay the detected beads on its viewer.
+        File-based (analyzes bead stacks and acquisition folders from disk), so
+        it is always available; no microscope connection is needed.
         """
         import logging
 

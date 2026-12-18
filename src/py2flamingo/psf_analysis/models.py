@@ -24,6 +24,32 @@ import numpy as np
 # FWHM of a Gaussian = 2*sqrt(2*ln2) * sigma. Same constant mesoSPIM/psf use.
 FWHM_PER_SIGMA = 2.3548200450309493
 
+# A Gaussian beam's 1/e^2 intensity diameter (2 w0) is this many times its
+# intensity FWHM: 2 / sqrt(2 ln 2).
+ONE_OVER_E2_PER_FWHM = 1.6986436005760381
+
+
+def bead_corrected_fwhm(
+    fwhm_um: Optional[float], bead_diameter_um: Optional[float]
+) -> Optional[float]:
+    """FWHM with the bead's own size removed.
+
+    A uniform sphere of diameter d adds variance d**2 / 20 along any axis, and
+    variances add under convolution: sigma_psf**2 = sigma_measured**2 - d**2/20.
+
+    Args:
+        fwhm_um: measured FWHM.
+        bead_diameter_um: bead diameter; None or 0 returns ``fwhm_um`` unchanged.
+
+    Returns:
+        The corrected FWHM, or None if ``fwhm_um`` is None or the bead is too
+        large for the correction to mean anything (variance would go negative).
+    """
+    if fwhm_um is None or not bead_diameter_um:
+        return fwhm_um
+    var = (fwhm_um / FWHM_PER_SIGMA) ** 2 - bead_diameter_um**2 / 20.0
+    return FWHM_PER_SIGMA * float(np.sqrt(var)) if var > 0 else None
+
 
 @dataclass
 class AxisFit:
@@ -52,6 +78,11 @@ class AxisFit:
     profile: Optional[np.ndarray] = field(default=None, repr=False)
     fit_curve: Optional[np.ndarray] = field(default=None, repr=False)
 
+    @property
+    def fwhm_px(self) -> float:
+        """FWHM in samples (pixels or Z planes): how finely it was sampled."""
+        return FWHM_PER_SIGMA * self.sigma_px
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize the scalar parameters only (arrays are for plotting)."""
         return {
@@ -74,6 +105,10 @@ class PSFBead:
         fits: per-axis :class:`AxisFit` keyed by ``"x"``/``"y"``/``"z"``
         accepted: whether the bead passed all quality gates
         reject_reason: why the bead was rejected (None if accepted)
+        sheet: fit of the bead's light summed over each plane against Z; its
+            FWHM is the light-sheet thickness at this bead
+        sheet_flag: why the sheet thickness should not be trusted, or None
+        notes: other cautions (for example an undersampled axis)
     """
 
     bead_id: int
@@ -81,6 +116,16 @@ class PSFBead:
     fits: Dict[str, AxisFit] = field(default_factory=dict)
     accepted: bool = True
     reject_reason: Optional[str] = None
+    sheet: Optional[AxisFit] = None
+    sheet_flag: Optional[str] = None
+    notes: List[str] = field(default_factory=list)
+
+    @property
+    def sheet_fwhm_um(self) -> Optional[float]:
+        """Light-sheet thickness (FWHM) at this bead, if measured and usable."""
+        if self.sheet is None or self.sheet_flag is not None:
+            return None
+        return self.sheet.fwhm_um
 
     def _fwhm(self, axis: str) -> Optional[float]:
         fit = self.fits.get(axis)
@@ -111,14 +156,26 @@ class PSFBead:
             "r2_x": self.fits["x"].r_squared if "x" in self.fits else None,
             "r2_y": self.fits["y"].r_squared if "y" in self.fits else None,
             "r2_z": self.fits["z"].r_squared if "z" in self.fits else None,
+            "sheet_fwhm_um": self.sheet.fwhm_um if self.sheet is not None else None,
+            "sheet_1e2_um": (
+                self.sheet.fwhm_um * ONE_OVER_E2_PER_FWHM
+                if self.sheet is not None
+                else None
+            ),
+            "sheet_flag": self.sheet_flag,
             "accepted": self.accepted,
             "reject_reason": self.reject_reason,
+            "notes": "; ".join(self.notes),
         }
 
 
-# CSV column order for :func:`PSFResult.to_csv`.
+# CSV column order for :func:`write_csv`.
 _CSV_COLUMNS = [
+    "stack",
     "bead_id",
+    "x_um",
+    "y_um",
+    "z_um",
     "z_voxel",
     "y_voxel",
     "x_voxel",
@@ -128,8 +185,12 @@ _CSV_COLUMNS = [
     "r2_x",
     "r2_y",
     "r2_z",
+    "sheet_fwhm_um",
+    "sheet_1e2_um",
+    "sheet_flag",
     "accepted",
     "reject_reason",
+    "notes",
 ]
 
 
@@ -141,11 +202,19 @@ class PSFResult:
         beads: all beads (accepted and rejected)
         voxel_size_um: (z, y, x) voxel size used, in micrometers
         n_detected: number of candidate beads detected before quality gates
+        label: which stack this is (file name or acquisition tile/channel/side)
+        bead_diameter_um: bead diameter used for the size correction, or None
+        sources: where the voxel size came from, keyed "xy" and "z"
+        warnings: cautions about the whole stack (Z step, repeated planes)
     """
 
     beads: List[PSFBead] = field(default_factory=list)
     voxel_size_um: Tuple[float, float, float] = (1.0, 1.0, 1.0)
     n_detected: int = 0
+    label: str = ""
+    bead_diameter_um: Optional[float] = None
+    sources: Dict[str, str] = field(default_factory=dict)
+    warnings: List[str] = field(default_factory=list)
 
     @property
     def accepted(self) -> List[PSFBead]:
@@ -156,38 +225,56 @@ class PSFResult:
         return len(self.accepted)
 
     def summary(self) -> Dict[str, Optional[float]]:
-        """Mean/median/std of FWHM per axis across accepted beads.
+        """Mean/median/std per measure across accepted beads.
 
-        Returns a flat dict, e.g. ``{"fwhm_x_um_mean": .., "fwhm_x_um_median": ..,
-        "fwhm_x_um_std": .., ..., "n_accepted": N}``. Values are ``None`` when no
-        accepted bead has a valid fit for that axis.
+        Keys are ``fwhm_{x,y,z}_um_{mean,median,std}``,
+        ``sheet_fwhm_um_{mean,median,std}`` (beads with a usable sheet
+        measurement) and ``n_accepted``. With a bead diameter set, also
+        ``fwhm_{x,y,z}_um_median_bead_corrected``. A value is None when no
+        accepted bead has it.
         """
         out: Dict[str, Optional[float]] = {"n_accepted": float(self.n_accepted)}
-        for axis in ("x", "y", "z"):
-            vals = [
-                getattr(b, f"fwhm_{axis}_um")
-                for b in self.accepted
-                if getattr(b, f"fwhm_{axis}_um") is not None
-            ]
-            if vals:
-                arr = np.asarray(vals, dtype=float)
-                out[f"fwhm_{axis}_um_mean"] = float(np.mean(arr))
-                out[f"fwhm_{axis}_um_median"] = float(np.median(arr))
-                out[f"fwhm_{axis}_um_std"] = float(np.std(arr))
-            else:
-                out[f"fwhm_{axis}_um_mean"] = None
-                out[f"fwhm_{axis}_um_median"] = None
-                out[f"fwhm_{axis}_um_std"] = None
+        measures = {
+            "fwhm_x_um": lambda b: b.fwhm_x_um,
+            "fwhm_y_um": lambda b: b.fwhm_y_um,
+            "fwhm_z_um": lambda b: b.fwhm_z_um,
+            "sheet_fwhm_um": lambda b: b.sheet_fwhm_um,
+        }
+        for key, get in measures.items():
+            vals = [v for v in (get(b) for b in self.accepted) if v is not None]
+            arr = np.asarray(vals, dtype=float)
+            out[f"{key}_mean"] = float(np.mean(arr)) if vals else None
+            out[f"{key}_median"] = float(np.median(arr)) if vals else None
+            out[f"{key}_std"] = float(np.std(arr)) if vals else None
+        if self.bead_diameter_um:
+            for axis in ("x", "y", "z"):
+                out[f"fwhm_{axis}_um_median_bead_corrected"] = bead_corrected_fwhm(
+                    out[f"fwhm_{axis}_um_median"], self.bead_diameter_um
+                )
         return out
 
-    def to_csv(self, path) -> None:
-        """Write per-bead rows to ``path`` as CSV (stdlib only, no pandas)."""
-        import csv
-        from pathlib import Path
+    def rows(self) -> List[Dict[str, Any]]:
+        """One dict per bead with the stack label and physical position (um)."""
+        vz, vy, vx = self.voxel_size_um
+        out = []
+        for b in self.beads:
+            row = {"stack": self.label}
+            row.update(b.to_dict())
+            row["z_um"] = b.centroid_voxel[0] * vz
+            row["y_um"] = b.centroid_voxel[1] * vy
+            row["x_um"] = b.centroid_voxel[2] * vx
+            out.append(row)
+        return out
 
-        rows = [b.to_dict() for b in self.beads]
-        with Path(path).open("w", newline="") as fh:
-            writer = csv.DictWriter(fh, fieldnames=_CSV_COLUMNS)
-            writer.writeheader()
-            for row in rows:
+
+def write_csv(results: List["PSFResult"], path) -> None:
+    """Per-bead rows of one or more stacks in one CSV file."""
+    import csv
+    from pathlib import Path
+
+    with Path(path).open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=_CSV_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        for result in results:
+            for row in result.rows():
                 writer.writerow(row)

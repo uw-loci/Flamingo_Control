@@ -1,26 +1,25 @@
-"""PSF analysis service — detect beads, fit Gaussians, report FWHM.
+"""PSF analysis service: detect beads, fit Gaussians, report FWHM and sheet thickness.
 
-Self-contained: depends only on numpy / scipy / scikit-image. No imports from the
-rest of py2flamingo and no Qt, so this module is independently unit-testable and
-CLI-runnable, and the whole ``psf_analysis`` package can later be extracted to a
-standalone repo (see the stitcher for the precedent).
+Self-contained: numpy and scipy only. No imports from the rest of py2flamingo
+and no Qt, so this module is independently testable and CLI-runnable.
 
 Pipeline (per :meth:`PSFAnalysisService.analyze`):
-  1. Smooth the volume and detect bead centers with ``skimage.feature.peak_local_max``.
-  2. Reject beads whose crop window clips the volume edge, or that have a neighbor
-     within a minimum separation (so overlapping PSFs don't contaminate the fit).
-  3. Crop a window around each bead, subtract background, and take a 1-D intensity
-     profile through the peak along X, Y and Z.
-  4. Fit each profile with a 1-D Gaussian (``scipy.optimize.curve_fit``) and report
-     FWHM = 2.3548·sigma, converted to micrometers with that axis's voxel size.
+  1. Smooth the volume and find local maxima above a threshold, with the
+     suppression distance the same in micrometers along every axis.
+  2. Reject beads whose crop window clips the volume edge, that have any
+     detected neighbor within a minimum separation, or that saturated.
+  3. Crop a window around each bead (a longer one along Z), subtract
+     background, and take a 1-D intensity profile through the peak along X,
+     Y and Z.
+  4. Fit each profile with a 1-D Gaussian and report FWHM = 2.3548 sigma in
+     micrometers. The Z value is the axial resolution (illumination x detection).
+  5. Sum the bead's light in an XY square in every plane and fit that curve
+     against Z: its FWHM is the light-sheet thickness at the bead.
 
-Credit: algorithm reimplemented from mesoSPIM-PSFanalysis / Sofroniew's ``psf``
-(both MIT). See ``models.py`` and this package's ``NOTICE``.
-
-Difference from the reference worth noting: mesoSPIM fits a 2-D Gaussian to the
-lateral max-projection; here each axis is fit as an independent 1-D profile through
-the bead peak. This keeps X, Y and Z fully separate, which matters for Flamingo's
-strongly anisotropic sampling (coarse Z-step vs. fine XY pixel).
+Credit: steps 1-4 reimplement mesoSPIM-PSFanalysis / Sofroniew's ``psf`` (both
+MIT); see ``NOTICE``. Difference: each axis is fit as an independent 1-D
+profile through the peak (mesoSPIM fits a lateral 2-D Gaussian), keeping X, Y
+and Z separate for Flamingo's anisotropic sampling.
 """
 
 from __future__ import annotations
@@ -51,18 +50,34 @@ class PSFSettings:
     """Parameters for :meth:`PSFAnalysisService.analyze`.
 
     Attributes:
-        smooth_sigma_px: Gaussian smoothing sigma (px) applied before peak
-            detection only (fitting always uses the raw data).
-        threshold_rel: Detection threshold as a fraction of the volume max
-            intensity (``peak_local_max(threshold_abs=...)``).
+        smooth_sigma_px: Gaussian smoothing sigma in XY pixels, applied before
+            peak detection only (fits use the raw data). Scaled to the Z step
+            along Z.
+        threshold_rel: Detection threshold as a fraction of the smoothed
+            volume's range above its minimum.
         threshold_abs: Absolute detection threshold; overrides ``threshold_rel``
             when set.
-        min_distance_px: Minimum separation (px) between detected peaks.
-        window_um: Full width (µm) of the crop window around each bead, per axis.
+        min_distance_px: Minimum separation between detected peaks, in XY
+            pixels; along Z the same physical distance is used.
+        window_um: Full width (um) of the crop window in X and Y.
+        axial_window_um: Full width (um) of the crop window in Z. A light-sheet
+            axial profile is several um wide, so it needs a much longer window
+            than the lateral one.
         min_separation_um: Reject a bead if another detected bead is closer than
-            this (µm), measured in physical space.
+            this (um), measured in physical space.
         max_beads: Cap on beads fitted (strongest first) to bound runtime.
-        min_r_squared: Reject an axis fit below this R² (still reported).
+        min_r_squared: Reject a bead whose X or Y fit is below this R².
+        saturation_value: Intensity at which the camera saturates. None uses
+            the maximum of an integer image's data type; float images are then
+            not checked.
+        sheet_window_um: Full width (um) of the XY square over which a bead's
+            light is summed in each plane for the light-sheet thickness. Out of
+            the detection focus a bead's light spreads, so this square must
+            hold all of it at the ends of the axial window: at least
+            axial_window_um * NA / sqrt(n**2 - NA**2) plus the lateral PSF.
+        bead_diameter_um: Bead diameter, used to remove the bead's own size
+            from the reported FWHM (see ``bead_corrected_fwhm``). None: no
+            correction.
     """
 
     smooth_sigma_px: float = 1.0
@@ -70,14 +85,61 @@ class PSFSettings:
     threshold_abs: Optional[float] = None
     min_distance_px: int = 10
     window_um: float = 6.0
+    axial_window_um: float = 30.0
     min_separation_um: float = 10.0
     max_beads: int = 200
     min_r_squared: float = 0.8
+    saturation_value: Optional[float] = None
+    sheet_window_um: float = 15.0
+    bead_diameter_um: Optional[float] = None
 
 
 def _gaussian(x: np.ndarray, amplitude: float, mu: float, sigma: float, offset: float):
     """1-D Gaussian: ``amplitude * exp(-(x-mu)^2 / (2 sigma^2)) + offset``."""
     return amplitude * np.exp(-((x - mu) ** 2) / (2.0 * sigma**2)) + offset
+
+
+def _check_voxel_size(voxel_size_um) -> Tuple[float, float, float]:
+    try:
+        vz, vy, vx = (float(v) for v in voxel_size_um)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"voxel size must be three numbers (z, y, x); got {voxel_size_um!r}"
+        )
+    for name, v in (("Z", vz), ("Y", vy), ("X", vx)):
+        if not np.isfinite(v) or v <= 0:
+            raise ValueError(
+                f"voxel size along {name} must be a positive number of um; got {v}"
+            )
+    return vz, vy, vx
+
+
+def _check_volume(volume) -> np.ndarray:
+    """The volume as an array (memory-mapped data stays mapped), validated."""
+    volume = np.asanyarray(volume)
+    if volume.ndim != 3:
+        raise ValueError(f"volume must be 3-D (Z, Y, X); got shape {volume.shape}")
+    if volume.dtype == bool:
+        raise ValueError(
+            "volume is a true/false mask, not an intensity image; PSF analysis "
+            "needs the recorded bead intensities"
+        )
+    if not (
+        np.issubdtype(volume.dtype, np.integer)
+        or np.issubdtype(volume.dtype, np.floating)
+    ):
+        raise ValueError(f"volume must hold real numbers; got dtype {volume.dtype}")
+    if np.issubdtype(volume.dtype, np.floating):
+        bad = ~np.isfinite(volume)
+        if bad.any():
+            fill = float(np.median(volume[~bad])) if (~bad).any() else 0.0
+            logger.warning(
+                "Replacing %d non-finite voxels with the median %g",
+                int(bad.sum()),
+                fill,
+            )
+            volume = np.where(bad, fill, volume)
+    return volume
 
 
 class PSFAnalysisService:
@@ -92,40 +154,50 @@ class PSFAnalysisService:
         """Detect beads in ``volume`` and fit a PSF to each.
 
         Args:
-            volume: 3-D array ``(Z, Y, X)``. A single-plane stack ``(1, Y, X)`` is
-                allowed; the Z fit is skipped for such data.
-            voxel_size_um: ``(z, y, x)`` voxel size in micrometers. The Z entry is
-                the acquisition Z-step; X/Y are the image-plane pixel size.
+            volume: 3-D array ``(Z, Y, X)`` of any integer or float type; a
+                memory-mapped array is read only where needed. A single-plane
+                stack ``(1, Y, X)`` is allowed; the Z fit is skipped.
+            voxel_size_um: ``(z, y, x)`` voxel size in micrometers, all > 0.
             settings: :class:`PSFSettings`; defaults used when None.
 
         Returns:
             :class:`PSFResult` with one :class:`PSFBead` per detected bead.
+
+        Raises:
+            ValueError: the volume is not a 3-D intensity image, or a voxel size
+                is not a positive number.
         """
         settings = settings or PSFSettings()
-        volume = np.asarray(volume)
-        if volume.ndim != 3:
-            raise ValueError(f"volume must be 3-D (Z, Y, X); got shape {volume.shape}")
+        vz, vy, vx = _check_voxel_size(voxel_size_um)
+        volume = _check_volume(volume)
+        saturation = settings.saturation_value
+        if saturation is None and np.issubdtype(volume.dtype, np.integer):
+            saturation = float(np.iinfo(volume.dtype).max)
 
-        vz, vy, vx = (float(v) for v in voxel_size_um)
-        volume_f = volume.astype(np.float32, copy=False)
-
-        centers = self._detect_beads(volume_f, voxel_size_um, settings)
-        n_detected = len(centers)
+        candidates = self._detect_beads(volume, (vz, vy, vx), settings)
+        n_detected = len(candidates)
         logger.info("Detected %d candidate beads", n_detected)
+        centers = candidates
+        if len(candidates) > settings.max_beads:
+            # Fit the brightest; crowding still counts every candidate.
+            peak = volume[tuple(candidates.T)].astype(np.float64)
+            centers = candidates[np.argsort(peak)[::-1][: settings.max_beads]]
 
-        # Half-window in voxels per axis (at least 3 px so a fit has support).
-        half_win = self._half_window_voxels((vz, vy, vx), settings.window_um)
+        half_win = self._half_window_voxels((vz, vy, vx), settings)
 
         beads: List[PSFBead] = []
         for bead_id, center in enumerate(centers):
             reject = self._edge_or_crowded_reason(
                 center,
-                centers,
-                volume_f.shape,
+                candidates,
+                volume.shape,
                 half_win,
                 (vz, vy, vx),
                 settings.min_separation_um,
             )
+            if reject is None and saturation is not None:
+                if self._is_saturated(volume, center, saturation):
+                    reject = "saturated"
             if reject is not None:
                 beads.append(
                     PSFBead(
@@ -136,61 +208,108 @@ class PSFAnalysisService:
                     )
                 )
                 continue
-
             bead = self._fit_bead(
-                volume_f, bead_id, center, half_win, (vz, vy, vx), settings
+                volume, bead_id, center, half_win, (vz, vy, vx), settings
+            )
+            self._measure_sheet(
+                bead, volume, center, candidates, half_win, (vz, vy, vx), settings
             )
             beads.append(bead)
 
-        return PSFResult(beads=beads, voxel_size_um=(vz, vy, vx), n_detected=n_detected)
+        return PSFResult(
+            beads=beads,
+            voxel_size_um=(vz, vy, vx),
+            n_detected=n_detected,
+            bead_diameter_um=settings.bead_diameter_um,
+        )
 
     # ------------------------------------------------------------------ detect
+    @staticmethod
+    def _footprint(voxel_size_um, settings: PSFSettings) -> Tuple[int, int, int]:
+        """Peak-suppression box (z, y, x) in voxels: one physical distance."""
+        vz, vy, vx = voxel_size_um
+        md = max(1, int(settings.min_distance_px))
+        dist_um = md * min(vy, vx)
+        return tuple(2 * max(0, int(round(dist_um / v))) + 1 for v in (vz, vy, vx))  # type: ignore[return-value]
+
     def _detect_beads(
         self,
-        volume_f: np.ndarray,
+        volume: np.ndarray,
         voxel_size_um: Tuple[float, float, float],
         settings: PSFSettings,
     ) -> np.ndarray:
-        """Return bead centers as an (N, 3) array of (z, y, x) voxel indices."""
-        from skimage.feature import peak_local_max
+        """Bead centers as an (N, 3) array of (z, y, x) voxel indices.
 
-        smoothed = volume_f
-        if settings.smooth_sigma_px > 0:
-            smoothed = ndimage.gaussian_filter(volume_f, sigma=settings.smooth_sigma_px)
+        A voxel is a candidate when it is the maximum of the smoothed volume
+        within the footprint and above the threshold. The maximum filter runs
+        on Z slabs so its working copy stays small; flat tops (a saturated
+        bead) give one candidate, not several.
+        """
+        vz, vy, vx = voxel_size_um
+        s = float(settings.smooth_sigma_px)
+        sigma = (s * min(vy, vx) / vz, s * min(vy, vx) / vy, s * min(vy, vx) / vx)
+        if s > 0:
+            smoothed = ndimage.gaussian_filter(volume, sigma=sigma, output=np.float32)
+        else:
+            smoothed = np.asarray(volume, dtype=np.float32)
 
         if settings.threshold_abs is not None:
-            threshold_abs = float(settings.threshold_abs)
+            threshold = float(settings.threshold_abs)
         else:
             vmin, vmax = float(smoothed.min()), float(smoothed.max())
-            threshold_abs = vmin + settings.threshold_rel * (vmax - vmin)
+            if vmax <= vmin:
+                return np.empty((0, 3), dtype=np.intp)
+            threshold = vmin + settings.threshold_rel * (vmax - vmin)
 
-        # exclude_border=False so beads near the edge are still surfaced; we do
-        # our own physical, per-axis window-based edge rejection downstream and
-        # report those beads as rejected rather than silently dropping them.
-        coords = peak_local_max(
-            smoothed,
-            min_distance=max(1, int(settings.min_distance_px)),
-            threshold_abs=threshold_abs,
-            exclude_border=False,
-        )
-        if coords.size == 0:
-            return coords.reshape(0, 3)
+        fz, fy, fx = self._footprint(voxel_size_um, settings)
+        pad = fz // 2
+        n_z = smoothed.shape[0]
+        slab = max(1, (32 * 1024 * 1024) // max(1, smoothed[0].size * 4))
+        found = []
+        for z0 in range(0, n_z, slab):
+            z1 = min(n_z, z0 + slab)
+            lo, hi = max(0, z0 - pad), min(n_z, z1 + pad)
+            block = smoothed[lo:hi]
+            local_max = ndimage.maximum_filter(block, size=(fz, fy, fx), mode="nearest")
+            core = slice(z0 - lo, z0 - lo + (z1 - z0))
+            hit = (block[core] == local_max[core]) & (block[core] > threshold)
+            zz, yy, xx = np.nonzero(hit)
+            if zz.size:
+                found.append(np.stack([zz + z0, yy, xx], axis=1))
+        if not found:
+            return np.empty((0, 3), dtype=np.intp)
+        coords = np.concatenate(found)
 
-        # Keep the brightest ``max_beads`` (by raw intensity at the peak).
-        if len(coords) > settings.max_beads:
-            intensities = volume_f[tuple(coords.T)]
-            keep = np.argsort(intensities)[::-1][: settings.max_beads]
-            coords = coords[keep]
-        return coords
+        # One candidate per footprint: brightest first, drop any later
+        # candidate inside an earlier one's box (merges flat tops).
+        order = np.argsort(smoothed[tuple(coords.T)])[::-1]
+        coords = coords[order]
+        half = np.array([fz // 2, fy // 2, fx // 2])
+        keep: List[np.ndarray] = []
+        for c in coords:
+            if keep and np.any(np.all(np.abs(np.asarray(keep) - c) <= half, axis=1)):
+                continue
+            keep.append(c)
+        return np.asarray(keep, dtype=np.intp).reshape(-1, 3)
 
     @staticmethod
     def _half_window_voxels(
-        voxel_size_um: Tuple[float, float, float], window_um: float
+        voxel_size_um: Tuple[float, float, float], settings: PSFSettings
     ) -> Tuple[int, int, int]:
         """Half crop window per axis in voxels (>=3 for fit support)."""
+        widths = (settings.axial_window_um, settings.window_um, settings.window_um)
         return tuple(
-            max(3, int(round((window_um / 2.0) / v))) for v in voxel_size_um
+            max(3, int(round((w / 2.0) / v))) for w, v in zip(widths, voxel_size_um)
         )  # type: ignore[return-value]
+
+    @staticmethod
+    def _is_saturated(volume: np.ndarray, center, saturation: float) -> bool:
+        """True if any voxel within one voxel of the peak reached saturation."""
+        sl = tuple(
+            slice(max(0, int(c) - 1), min(n, int(c) + 2))
+            for c, n in zip(center, volume.shape)
+        )
+        return bool(np.any(np.asarray(volume[sl]) >= saturation))
 
     @staticmethod
     def _edge_or_crowded_reason(
@@ -207,7 +326,7 @@ class PSFAnalysisService:
         another detected bead lies within ``min_separation_um`` (physical).
 
         An axis whose full window cannot fit in the volume at all (a stack too
-        thin in Z for the requested window) is not an edge failure — the crop is
+        thin in Z for the requested window) is not an edge failure: the crop is
         clamped and that axis's fit is skipped instead. This lets thin stacks
         still yield lateral (X/Y) FWHM.
         """
@@ -232,7 +351,7 @@ class PSFAnalysisService:
     # --------------------------------------------------------------------- fit
     def _fit_bead(
         self,
-        volume_f: np.ndarray,
+        volume: np.ndarray,
         bead_id: int,
         center: np.ndarray,
         half_win: Tuple[int, int, int],
@@ -247,11 +366,11 @@ class PSFAnalysisService:
         sl = tuple(
             slice(
                 max(0, int(center[a]) - half_win[a]),
-                min(volume_f.shape[a], int(center[a]) + half_win[a] + 1),
+                min(volume.shape[a], int(center[a]) + half_win[a] + 1),
             )
             for a in range(3)
         )
-        crop = volume_f[sl]
+        crop = np.asarray(volume[sl], dtype=np.float64)
 
         # Background = mean of the 8 corner voxels (as in the reference); then a
         # non-negative, background-subtracted crop for stable fitting.
@@ -277,7 +396,7 @@ class PSFAnalysisService:
         bead = PSFBead(
             bead_id=bead_id, centroid_voxel=(float(zc), float(yc), float(xc))
         )
-        n_planes = volume_f.shape[0]
+        n_planes = volume.shape[0]
         for axis_name, axis in _AXIS_INDEX.items():
             if axis == 0 and n_planes < 5:
                 # Not enough Z planes to fit an axial profile meaningfully.
@@ -295,6 +414,101 @@ class PSFAnalysisService:
         # Quality gate: require valid lateral fits; flag low-R² fits.
         self._apply_quality_gate(bead, settings)
         return bead
+
+    # ------------------------------------------------------------------ sheet
+    def _measure_sheet(
+        self,
+        bead: PSFBead,
+        volume: np.ndarray,
+        center,
+        candidates: np.ndarray,
+        half_win: Tuple[int, int, int],
+        voxel_size_um: Tuple[float, float, float],
+        settings: PSFSettings,
+    ) -> None:
+        """Light-sheet thickness at this bead: its summed light against Z.
+
+        Each plane's light inside an XY square around the bead is summed after
+        subtracting that plane's background (the median of a two-pixel ring
+        around the square). Defocus spreads a bead's light but does not remove
+        it, so with a large enough square the summed curve follows the
+        illumination alone; its FWHM is the sheet thickness. Sets
+        ``bead.sheet`` and, when the number should not be trusted,
+        ``bead.sheet_flag``.
+        """
+        if volume.shape[0] < 5:
+            return
+        vz, vy, vx = voxel_size_um
+        zc, yc, xc = (int(c) for c in center)
+        hz = half_win[0]
+        z0, z1 = max(0, zc - hz), min(volume.shape[0], zc + hz + 1)
+
+        def summed_fit(width_um):
+            """(fit, ry, rx) for an XY square of this width, or None at the edge."""
+            ry = max(3, int(round(width_um / 2.0 / vy)))
+            rx = max(3, int(round(width_um / 2.0 / vx)))
+            ring = 2
+            y0, y1 = yc - ry - ring, yc + ry + ring + 1
+            x0, x1 = xc - rx - ring, xc + rx + ring + 1
+            if y0 < 0 or x0 < 0 or y1 > volume.shape[1] or x1 > volume.shape[2]:
+                return None
+            box = np.asarray(volume[z0:z1, y0:y1, x0:x1], dtype=np.float64)
+            inner = np.zeros(box.shape[1:], dtype=bool)
+            inner[ring:-ring, ring:-ring] = True
+            background = np.median(box[:, ~inner], axis=1)
+            summed = box[:, inner].sum(axis=1) - background * inner.sum()
+            return self._fit_axis(summed, vz), ry + ring, rx + ring
+
+        main = summed_fit(settings.sheet_window_um)
+        if main is None:
+            bead.sheet_flag = "summing window crosses the image edge"
+            return
+        fit, ry, rx = main
+        if fit is None:
+            bead.sheet_flag = "fit failed"
+            return
+        bead.sheet = fit
+
+        # Another bead inside the summing box adds its light to this curve.
+        others = candidates[np.any(candidates != np.asarray(center), axis=1)]
+        if len(others):
+            inside = (
+                (np.abs(others[:, 1] - yc) <= ry)
+                & (np.abs(others[:, 2] - xc) <= rx)
+                & (np.abs(others[:, 0] - zc) <= hz)
+            )
+            if inside.any():
+                bead.sheet_flag = "another bead inside the summing window"
+                return
+        # A square too small for the defocused light cuts the curve's tails and
+        # makes it narrower; summed over a larger square it then widens.
+        wider = summed_fit(1.5 * settings.sheet_window_um)
+        if (
+            wider is not None
+            and wider[0] is not None
+            and fit.fwhm_um < 0.95 * wider[0].fwhm_um
+        ):
+            bead.sheet_flag = (
+                f"summing window too small: {fit.fwhm_um:.2f} um grows to "
+                f"{wider[0].fwhm_um:.2f} um over a 1.5x larger square"
+            )
+            return
+        axial = bead.fits.get("z")
+        if axial is not None and fit.fwhm_um < 0.95 * axial.fwhm_um:
+            # Illumination x detection is narrower than illumination alone, so
+            # the summed curve can never be narrower than the axial PSF.
+            bead.sheet_flag = (
+                "narrower than the axial PSF: the summing window is too small "
+                "or the background is uneven"
+            )
+            return
+        if fit.fwhm_px < 5.0:
+            bead.sheet_flag = (
+                f"undersampled: {fit.fwhm_px:.1f} Z planes across the FWHM (5 needed)"
+            )
+            return
+        if fit.r_squared < settings.min_r_squared:
+            bead.sheet_flag = f"poor fit (R² {fit.r_squared:.2f})"
 
     @staticmethod
     def _fit_axis(profile: np.ndarray, scale_um: float) -> Optional[AxisFit]:
@@ -348,7 +562,16 @@ class PSFAnalysisService:
 
     @staticmethod
     def _apply_quality_gate(bead: PSFBead, settings: PSFSettings) -> None:
-        """Mark a bead rejected when its lateral fits are missing or poor."""
+        """Mark a bead rejected when its lateral fits are missing or poor.
+
+        Also notes any axis sampled with fewer than 3 samples across its FWHM,
+        where a Gaussian fit is no longer reliable.
+        """
+        for axis, fit in bead.fits.items():
+            if fit.fwhm_px < 3.0:
+                bead.notes.append(
+                    f"{axis.upper()} undersampled ({fit.fwhm_px:.1f} samples across the FWHM)"
+                )
         if "x" not in bead.fits or "y" not in bead.fits:
             bead.accepted = False
             bead.reject_reason = "fit-failed"
