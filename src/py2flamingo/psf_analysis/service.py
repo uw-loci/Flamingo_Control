@@ -241,8 +241,7 @@ class PSFAnalysisService:
         """Bead centers as an (N, 3) array of (z, y, x) voxel indices.
 
         A voxel is a candidate when it is the maximum of the smoothed volume
-        within the footprint and above the threshold. The maximum filter runs
-        on Z slabs so its working copy stays small; flat tops (a saturated
+        within the footprint and above the threshold; flat tops (a saturated
         bead) give one candidate, not several.
         """
         vz, vy, vx = voxel_size_um
@@ -262,35 +261,80 @@ class PSFAnalysisService:
             threshold = vmin + settings.threshold_rel * (vmax - vmin)
 
         fz, fy, fx = self._footprint(voxel_size_um, settings)
-        pad = fz // 2
-        n_z = smoothed.shape[0]
-        slab = max(1, (32 * 1024 * 1024) // max(1, smoothed[0].size * 4))
+        peaks = self._local_maxima(smoothed, threshold, (fz, fy, fx))
+        if len(peaks) == 0:
+            return np.empty((0, 3), dtype=np.intp)
+        return self._one_per_footprint(peaks, smoothed, (fz, fy, fx))
+
+    @staticmethod
+    def _local_maxima(smoothed: np.ndarray, threshold: float, footprint) -> np.ndarray:
+        """Voxels above ``threshold`` equal to the maximum within ``footprint``.
+
+        Works block by block and only on blocks holding a voxel above the
+        threshold, each padded by half the footprint so the result is the same
+        as one maximum filter over the whole volume. Sparse bead stacks touch
+        a few small blocks; a dense stack is covered block by block, so the
+        working memory stays one padded block.
+        """
+        fz, fy, fx = footprint
+        half = (fz // 2, fy // 2, fx // 2)
+        nz, ny, nx = smoothed.shape
+        block = (max(16, 2 * fz), max(128, 2 * fy), max(128, 2 * fx))
+        grid = tuple(-(-n // b) for n, b in zip(smoothed.shape, block))
+
+        # Which blocks hold a voxel above the threshold, one Z band at a time.
+        occupied = np.zeros(grid, dtype=bool)
+        for gz in range(grid[0]):
+            band = smoothed[gz * block[0] : (gz + 1) * block[0]] > threshold
+            if not band.any():
+                continue
+            ys, xs = np.nonzero(band.any(axis=0))
+            occupied[gz, ys // block[1], xs // block[2]] = True
+
         found = []
-        for z0 in range(0, n_z, slab):
-            z1 = min(n_z, z0 + slab)
-            lo, hi = max(0, z0 - pad), min(n_z, z1 + pad)
-            block = smoothed[lo:hi]
-            local_max = ndimage.maximum_filter(block, size=(fz, fy, fx), mode="nearest")
-            core = slice(z0 - lo, z0 - lo + (z1 - z0))
-            hit = (block[core] == local_max[core]) & (block[core] > threshold)
-            zz, yy, xx = np.nonzero(hit)
-            if zz.size:
-                found.append(np.stack([zz + z0, yy, xx], axis=1))
+        for gz, gy, gx in zip(*np.nonzero(occupied)):
+            core = [
+                (g * b, min(n, (g + 1) * b))
+                for g, b, n in zip((gz, gy, gx), block, smoothed.shape)
+            ]
+            lo = [max(0, c0 - h) for (c0, _), h in zip(core, half)]
+            hi = [min(n, c1 + h) for (_, c1), h, n in zip(core, half, smoothed.shape)]
+            sub = smoothed[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]]
+            local_max = ndimage.maximum_filter(sub, size=footprint, mode="nearest")
+            cs = tuple(slice(c0 - l, c1 - l) for (c0, c1), l in zip(core, lo))
+            hit = (sub[cs] == local_max[cs]) & (sub[cs] > threshold)
+            pts = np.argwhere(hit)
+            if len(pts):
+                found.append(pts + np.array([c0 for c0, _ in core]))
         if not found:
             return np.empty((0, 3), dtype=np.intp)
-        coords = np.concatenate(found)
+        return np.concatenate(found)
 
-        # One candidate per footprint: brightest first, drop any later
-        # candidate inside an earlier one's box (merges flat tops).
-        order = np.argsort(smoothed[tuple(coords.T)])[::-1]
-        coords = coords[order]
-        half = np.array([fz // 2, fy // 2, fx // 2])
-        keep: List[np.ndarray] = []
-        for c in coords:
-            if keep and np.any(np.all(np.abs(np.asarray(keep) - c) <= half, axis=1)):
+    @staticmethod
+    def _one_per_footprint(
+        peaks: np.ndarray, smoothed: np.ndarray, footprint
+    ) -> np.ndarray:
+        """Brightest first, dropping any peak inside a kept one's box.
+
+        Merges the several equal maxima of a flat top (a saturated bead).
+        """
+        from scipy.spatial import cKDTree
+
+        half = np.array([f // 2 for f in footprint], dtype=float)
+        order = np.argsort(smoothed[tuple(peaks.T)])[::-1]
+        peaks = peaks[order]
+        # Scale so the box becomes the unit cube in the max (Chebyshev) norm;
+        # an axis with no extent only matches the same index.
+        scaled = peaks / np.where(half > 0, half, 0.5)
+        tree = cKDTree(scaled)
+        suppressed = np.zeros(len(peaks), dtype=bool)
+        keep = []
+        for i in range(len(peaks)):
+            if suppressed[i]:
                 continue
-            keep.append(c)
-        return np.asarray(keep, dtype=np.intp).reshape(-1, 3)
+            keep.append(i)
+            suppressed[tree.query_ball_point(scaled[i], r=1.0, p=np.inf)] = True
+        return peaks[keep].astype(np.intp).reshape(-1, 3)
 
     @staticmethod
     def _half_window_voxels(

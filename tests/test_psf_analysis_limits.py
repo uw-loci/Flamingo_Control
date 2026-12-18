@@ -255,3 +255,31 @@ def test_memory_stays_near_the_input_size():
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
     assert peak < 3.0 * vol.nbytes, f"{peak / vol.nbytes:.1f}x the input"
+
+
+def test_peak_search_does_not_redo_work_for_a_long_z_footprint(monkeypatch):
+    # A 0.25 um Z step makes the peak-suppression box 21 planes deep. The
+    # first slab version filtered 2-plane slabs each padded by 20 planes, 11x
+    # the work on a real 2048x2048 stack (140 s). Sparse beads need only the
+    # blocks around them.
+    from scipy import ndimage
+
+    seen = []
+    real = ndimage.maximum_filter
+
+    def counting(arr, *a, **k):
+        seen.append(arr.size)
+        return real(arr, *a, **k)
+
+    monkeypatch.setattr(ndimage, "maximum_filter", counting)
+    vox = (0.25, 0.254, 0.254)
+    vol = bead_stack(
+        shape=(72, 512, 512),
+        vox=vox,
+        centers=[(36, 100, 100), (36, 400, 120), (30, 250, 400)],
+    )
+    result = PSFAnalysisService().analyze(vol, vox, PSFSettings(axial_window_um=15))
+    assert result.n_detected == 3
+    assert (
+        sum(seen) < 0.5 * vol.size
+    ), f"{sum(seen) / vol.size:.1f}x the volume filtered"
