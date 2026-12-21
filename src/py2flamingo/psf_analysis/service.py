@@ -214,6 +214,8 @@ class PSFAnalysisService:
             self._measure_sheet(
                 bead, volume, center, candidates, half_win, (vz, vy, vx), settings
             )
+            if bead.accepted:
+                self._measure_focus(bead, volume, center, half_win, (vz, vy, vx))
             beads.append(bead)
 
         return PSFResult(
@@ -459,6 +461,64 @@ class PSFAnalysisService:
         self._apply_quality_gate(bead, settings)
         return bead
 
+    # ------------------------------------------------------------------ focus
+    def _measure_focus(self, bead, volume, center, half_win, voxel_size_um) -> None:
+        """Lateral FWHM of X and Y at each one's own sharpest plane.
+
+        In every plane where the bead is bright, fit the X profile through the
+        bead's row and the Y profile through its column; then fit
+        ``w0 * sqrt(1 + ((z - zf) / zd)**2)`` to FWHM against Z for each axis.
+        ``w0`` is that axis's in-focus FWHM and ``zf`` its focal plane, so an
+        astigmatic system shows different ``zf`` for X and Y.
+        """
+        vz, vy, vx = voxel_size_um
+        zc, yc, xc = (int(c) for c in center)
+        hz, hy, hx = half_win
+        z0, z1 = max(0, zc - hz), min(volume.shape[0], zc + hz + 1)
+        y0, y1 = max(0, yc - hy), min(volume.shape[1], yc + hy + 1)
+        x0, x1 = max(0, xc - hx), min(volume.shape[2], xc + hx + 1)
+        box = np.asarray(volume[z0:z1, y0:y1, x0:x1], dtype=np.float64)
+        if box.shape[0] < 7:
+            return
+        row = box[:, yc - y0, :]
+        col = box[:, :, xc - x0]
+        peak = np.maximum(
+            row.max(axis=1) - np.median(row, axis=1),
+            col.max(axis=1) - np.median(col, axis=1),
+        )
+        bright = peak >= 0.25 * peak.max()
+        for name, lines, scale in (("x", row, vx), ("y", col, vy)):
+            zs, widths = [], []
+            for i in np.nonzero(bright)[0]:
+                fit = self._fit_axis(lines[i], scale)
+                if fit is not None and fit.r_squared >= 0.8:
+                    zs.append((z0 + i) * vz)
+                    widths.append(fit.fwhm_um)
+            if len(zs) < 5:
+                continue
+            zs_a, w_a = np.asarray(zs), np.asarray(widths)
+            i_min = int(np.argmin(w_a))
+            span = float(zs_a.max() - zs_a.min())
+            try:
+                popt, _ = curve_fit(
+                    lambda z, w0, zf, zd: w0 * np.sqrt(1.0 + ((z - zf) / zd) ** 2),
+                    zs_a,
+                    w_a,
+                    p0=[float(w_a[i_min]), float(zs_a[i_min]), span / 4 or vz],
+                    bounds=(
+                        [0.0, zs_a.min() - span, vz / 4],
+                        [w_a.max() * 2, zs_a.max() + span, span * 20 + vz],
+                    ),
+                    maxfev=5000,
+                )
+                w0, zf = float(popt[0]), float(popt[1])
+                if not (zs_a.min() <= zf <= zs_a.max()):
+                    continue  # focus outside the planes measured
+            except (RuntimeError, ValueError):
+                continue
+            setattr(bead, f"focus_fwhm_{name}_um", w0)
+            setattr(bead, f"focus_z_{name}_um", zf)
+
     # ------------------------------------------------------------------ sheet
     def _measure_sheet(
         self,
@@ -527,16 +587,17 @@ class PSFAnalysisService:
         # A square too small for the defocused light cuts the curve's tails and
         # makes it narrower; summed over a larger square it then widens.
         wider = summed_fit(1.5 * settings.sheet_window_um)
-        if (
-            wider is not None
-            and wider[0] is not None
-            and fit.fwhm_um < 0.95 * wider[0].fwhm_um
-        ):
-            bead.sheet_flag = (
-                f"summing window too small: {fit.fwhm_um:.2f} um grows to "
-                f"{wider[0].fwhm_um:.2f} um over a 1.5x larger square"
-            )
-            return
+        wfit = wider[0] if wider is not None else None
+        if wfit is not None and wfit.r_squared >= settings.min_r_squared:
+            # Growth counts only beyond what noise in the two fits explains.
+            errs = [e for e in (fit.fwhm_err_um, wfit.fwhm_err_um) if e is not None]
+            noise = 2.0 * float(np.sqrt(sum(e * e for e in errs))) if errs else 0.0
+            if wfit.fwhm_um - fit.fwhm_um > max(0.05 * fit.fwhm_um, noise):
+                bead.sheet_flag = (
+                    f"summing window too small: {fit.fwhm_um:.2f} um grows to "
+                    f"{wfit.fwhm_um:.2f} um over a 1.5x larger square"
+                )
+                return
         axial = bead.fits.get("z")
         if axial is not None and fit.fwhm_um < 0.95 * axial.fwhm_um:
             # Illumination x detection is narrower than illumination alone, so
@@ -571,7 +632,7 @@ class PSFAnalysisService:
         sigma0 = max(sigma0, 0.75)
         p0 = [amp0, mu0, sigma0, float(profile.min())]
         try:
-            popt, _ = curve_fit(
+            popt, pcov = curve_fit(
                 _gaussian,
                 x,
                 profile,
@@ -592,6 +653,12 @@ class PSFAnalysisService:
         ss_tot = float(np.sum((profile - np.mean(profile)) ** 2))
         r_squared = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
         fwhm_um = FWHM_PER_SIGMA * sigma * float(scale_um)
+        var_sigma = float(pcov[2, 2]) if np.all(np.isfinite(pcov)) else np.nan
+        fwhm_err = (
+            FWHM_PER_SIGMA * float(np.sqrt(var_sigma)) * float(scale_um)
+            if var_sigma >= 0
+            else None
+        )
         return AxisFit(
             amplitude=amplitude,
             mu_px=mu,
@@ -602,6 +669,7 @@ class PSFAnalysisService:
             coords_px=x,
             profile=profile,
             fit_curve=fit_curve,
+            fwhm_err_um=fwhm_err,
         )
 
     @staticmethod

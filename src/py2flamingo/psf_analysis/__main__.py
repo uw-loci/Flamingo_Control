@@ -5,7 +5,9 @@
 
 Each input is an image file or a Flamingo acquisition folder; every Z stack in
 a folder is analyzed. Prints one line per stack (a comparison when there are
-several), then the light-sheet thickness across the field for each wavelength
+several): lateral FWHM in the brightest plane (X, Y) and at each axis's own
+focus (X@foc, Y@foc), their focus offset along Z (X-Y, astigmatism), the
+axial FWHM and the sheet thickness; then the light-sheet thickness across the field for each wavelength
 and illumination side, pooled over all stacks.
 """
 
@@ -125,7 +127,8 @@ def main(argv=None) -> int:
     results = []
     status = 0
     print(
-        f"{'stack':48s} {'beads':>9s} {'X':>6s} {'Y':>6s} {'Z (axial)':>9s} {'sheet':>6s}   FWHM medians, um"
+        f"{'stack':48s} {'beads':>9s} {'X':>6s} {'Y':>6s} {'X@foc':>6s} {'Y@foc':>6s} "
+        f"{'X-Y':>6s} {'Z (axial)':>9s} {'sheet':>6s}   medians, um"
     )
     for s in stacks:
         override = None
@@ -145,6 +148,8 @@ def main(argv=None) -> int:
         print(
             f"{s.label[:48]:48s} {r.n_accepted:>4d}/{r.n_detected:<4d} "
             f"{_fmt(m['fwhm_x_um_median']):>6s} {_fmt(m['fwhm_y_um_median']):>6s} "
+            f"{_fmt(m['focus_fwhm_x_um_median']):>6s} {_fmt(m['focus_fwhm_y_um_median']):>6s} "
+            f"{_fmt(m['astigmatism_um_median']):>6s} "
             f"{_fmt(m['fwhm_z_um_median']):>9s} {_fmt(m['sheet_fwhm_um_median']):>6s}"
         )
         print(

@@ -65,6 +65,7 @@ class AxisFit:
         amplitude / mu_px / sigma_px / offset: fitted parameters (mu, sigma in px)
         fwhm_um: FWHM in micrometers (``FWHM_PER_SIGMA * sigma_px * scale_um``)
         r_squared: goodness of fit (1.0 = perfect)
+        fwhm_err_um: standard error of ``fwhm_um`` from the fit, or None
         coords_px / profile / fit_curve: arrays for plotting (not serialized)
     """
 
@@ -77,6 +78,7 @@ class AxisFit:
     coords_px: Optional[np.ndarray] = field(default=None, repr=False)
     profile: Optional[np.ndarray] = field(default=None, repr=False)
     fit_curve: Optional[np.ndarray] = field(default=None, repr=False)
+    fwhm_err_um: Optional[float] = None
 
     @property
     def fwhm_px(self) -> float:
@@ -109,6 +111,11 @@ class PSFBead:
             FWHM is the light-sheet thickness at this bead
         sheet_flag: why the sheet thickness should not be trusted, or None
         notes: other cautions (for example an undersampled axis)
+        focus_fwhm_x_um / focus_fwhm_y_um: lateral FWHM at that axis's own
+            sharpest plane; differs from the peak-plane value when X and Y
+            come into focus at different depths (astigmatism)
+        focus_z_x_um / focus_z_y_um: Z (um, from the stack's first plane) of
+            those sharpest planes
     """
 
     bead_id: int
@@ -119,6 +126,17 @@ class PSFBead:
     sheet: Optional[AxisFit] = None
     sheet_flag: Optional[str] = None
     notes: List[str] = field(default_factory=list)
+    focus_fwhm_x_um: Optional[float] = None
+    focus_fwhm_y_um: Optional[float] = None
+    focus_z_x_um: Optional[float] = None
+    focus_z_y_um: Optional[float] = None
+
+    @property
+    def astigmatism_um(self) -> Optional[float]:
+        """Z of the sharpest X profile minus Z of the sharpest Y profile (um)."""
+        if self.focus_z_x_um is None or self.focus_z_y_um is None:
+            return None
+        return self.focus_z_x_um - self.focus_z_y_um
 
     @property
     def sheet_fwhm_um(self) -> Optional[float]:
@@ -163,6 +181,9 @@ class PSFBead:
                 else None
             ),
             "sheet_flag": self.sheet_flag,
+            "focus_fwhm_x_um": self.focus_fwhm_x_um,
+            "focus_fwhm_y_um": self.focus_fwhm_y_um,
+            "astigmatism_um": self.astigmatism_um,
             "accepted": self.accepted,
             "reject_reason": self.reject_reason,
             "notes": "; ".join(self.notes),
@@ -188,6 +209,9 @@ _CSV_COLUMNS = [
     "sheet_fwhm_um",
     "sheet_1e2_um",
     "sheet_flag",
+    "focus_fwhm_x_um",
+    "focus_fwhm_y_um",
+    "astigmatism_um",
     "accepted",
     "reject_reason",
     "notes",
@@ -239,6 +263,9 @@ class PSFResult:
             "fwhm_y_um": lambda b: b.fwhm_y_um,
             "fwhm_z_um": lambda b: b.fwhm_z_um,
             "sheet_fwhm_um": lambda b: b.sheet_fwhm_um,
+            "focus_fwhm_x_um": lambda b: b.focus_fwhm_x_um,
+            "focus_fwhm_y_um": lambda b: b.focus_fwhm_y_um,
+            "astigmatism_um": lambda b: b.astigmatism_um,
         }
         for key, get in measures.items():
             vals = [v for v in (get(b) for b in self.accepted) if v is not None]

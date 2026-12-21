@@ -289,21 +289,15 @@ class PSFAnalysisDialog(PersistentDialog):
 
         # --- Results ---
         tabs = QTabWidget()
-        self._compare_table = QTableWidget(0, 8)
-        self._compare_table.setHorizontalHeaderLabels(
-            [
-                "Stack",
-                "Beads",
-                "FWHM X",
-                "FWHM Y",
-                "Axial FWHM Z",
-                "Sheet thickness",
-                "Voxel size source",
-                "Cautions",
-            ]
-        )
+        self._compare_table = QTableWidget(0, len(_COMPARE_COLUMNS))
+        self._compare_table.setHorizontalHeaderLabels(_COMPARE_COLUMNS)
         self._compare_table.setToolTip(
             "Medians over accepted beads, in µm.\n"
+            "FWHM X / Y: lateral width in the bead's brightest plane.\n"
+            "X / Y at focus: lateral width in each axis's own sharpest plane.\n"
+            "X-Y focus offset: Z of the sharpest X minus Z of the sharpest Y;\n"
+            "not zero means astigmatism, and then the brightest-plane widths\n"
+            "overstate the lateral PSF.\n"
             "Axial FWHM Z: the system PSF along Z (axial resolution), from the\n"
             "line through each bead's brightest voxel.\n"
             "Sheet thickness: FWHM of each bead's summed light against Z, the\n"
@@ -312,10 +306,8 @@ class PSFAnalysisDialog(PersistentDialog):
         tabs.addTab(self._compare_table, "Compare stacks")
 
         beads_page = QSplitter(Qt.Horizontal)
-        self._bead_table = QTableWidget(0, 8)
-        self._bead_table.setHorizontalHeaderLabels(
-            ["Stack", "#", "FWHM X", "FWHM Y", "Axial Z", "Sheet", "R²(x)", "Status"]
-        )
+        self._bead_table = QTableWidget(0, len(_BEAD_COLUMNS))
+        self._bead_table.setHorizontalHeaderLabels(_BEAD_COLUMNS)
         self._bead_table.itemSelectionChanged.connect(self._on_bead_selected)
         beads_page.addWidget(self._bead_table)
         self._fit_plot = _Plot("Select a bead to see its fits")
@@ -536,15 +528,13 @@ class PSFAnalysisDialog(PersistentDialog):
             if r is None:
                 err = self._errors.get(i)
                 t.setItem(i, 1, _cell("failed" if err else "…"))
-                for c in range(2, 7):
+                for c in range(2, len(_COMPARE_COLUMNS) - 1):
                     t.setItem(i, c, _cell(""))
-                t.setItem(i, 7, _cell(err or ""))
+                t.setItem(i, len(_COMPARE_COLUMNS) - 1, _cell(err or ""))
                 continue
             m = r.summary()
             t.setItem(i, 1, _cell(f"{r.n_accepted} of {r.n_detected}"))
-            for c, key in enumerate(
-                ("fwhm_x_um", "fwhm_y_um", "fwhm_z_um", "sheet_fwhm_um"), start=2
-            ):
+            for c, key in enumerate(_COMPARE_KEYS, start=2):
                 text = _fmt(m[f"{key}_median"])
                 if m[f"{key}_median"] is not None:
                     text += f" ± {_fmt(m[f'{key}_std'])}"
@@ -556,8 +546,9 @@ class PSFAnalysisDialog(PersistentDialog):
                 )
                 t.setItem(i, c, _cell(text, tip))
             src = f"Z: {r.sources.get('z')}; XY: {r.sources.get('xy')}"
-            t.setItem(i, 6, _cell(src, src))
-            t.setItem(i, 7, _cell("; ".join(r.warnings), "\n".join(r.warnings)))
+            last = len(_COMPARE_COLUMNS) - 1
+            t.setItem(i, last - 1, _cell(src, src))
+            t.setItem(i, last, _cell("; ".join(r.warnings), "\n".join(r.warnings)))
         t.resizeColumnsToContents()
 
         rows = [
@@ -587,6 +578,9 @@ class PSFAnalysisDialog(PersistentDialog):
                 str(b.bead_id),
                 _fmt(b.fwhm_x_um),
                 _fmt(b.fwhm_y_um),
+                _fmt(b.focus_fwhm_x_um),
+                _fmt(b.focus_fwhm_y_um),
+                _fmt(b.astigmatism_um),
                 _fmt(b.fwhm_z_um),
                 _fmt(sheet),
                 _fmt(r2x, 3),
@@ -657,6 +651,43 @@ class PSFAnalysisDialog(PersistentDialog):
             self._worker.stop()
             self._worker.wait(10000)
         super().closeEvent(event)
+
+
+_COMPARE_COLUMNS = [
+    "Stack",
+    "Beads",
+    "FWHM X",
+    "FWHM Y",
+    "X at focus",
+    "Y at focus",
+    "X-Y focus offset",
+    "Axial FWHM Z",
+    "Sheet thickness",
+    "Voxel size source",
+    "Cautions",
+]
+_COMPARE_KEYS = (
+    "fwhm_x_um",
+    "fwhm_y_um",
+    "focus_fwhm_x_um",
+    "focus_fwhm_y_um",
+    "astigmatism_um",
+    "fwhm_z_um",
+    "sheet_fwhm_um",
+)
+_BEAD_COLUMNS = [
+    "Stack",
+    "#",
+    "FWHM X",
+    "FWHM Y",
+    "X at focus",
+    "Y at focus",
+    "X-Y focus offset",
+    "Axial Z",
+    "Sheet",
+    "R²(x)",
+    "Status",
+]
 
 
 def _cell(text, tip=None) -> QTableWidgetItem:

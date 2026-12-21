@@ -49,12 +49,17 @@ def beads_with_defocus(
     seed=0,
     sheet_fwhm_at=None,
     park_at=None,
+    focus_x_um=0.0,
+    focus_y_um=0.0,
+    background=100.0,
 ):
     """Beads lit by a Gaussian sheet whose spot also widens out of focus.
 
     The lateral spot keeps its total light as it widens, as a real defocused
     bead does. ``sheet_fwhm_at(x_um)`` gives a position-dependent thickness;
     ``park_at`` repeats one plane from that index on (a stage that stopped).
+    ``focus_x_um`` / ``focus_y_um`` put X and Y in focus at different depths
+    relative to the bead (astigmatism).
     """
     rng = np.random.default_rng(seed)
     if centers is None:
@@ -70,7 +75,7 @@ def beads_with_defocus(
         plane_z = np.minimum(plane_z, park_at * vox[0])
     yy = np.arange(shape[1])[:, None] * vox[1]
     xx = np.arange(shape[2])[None, :] * vox[2]
-    vol = np.full(shape, 100.0)
+    vol = np.full(shape, float(background))
     for c in centers:
         cz, cy, cx = c[0] * vox[0], c[1] * vox[1], c[2] * vox[2]
         fw = sheet_fwhm_at(cx) if sheet_fwhm_at else sheet_fwhm
@@ -79,16 +84,30 @@ def beads_with_defocus(
             ill = np.exp(-dz * dz / (2 * (fw / F) ** 2))
             if ill < 1e-4:
                 continue
-            s = s0_um * np.sqrt(1 + (dz / defocus_um) ** 2)
-            lat = np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * s * s))
-            vol[i] += amp * ill * lat / (2 * np.pi * s * s) * vox[1] * vox[2]
+            sx = s0_um * np.sqrt(1 + ((dz - focus_x_um) / defocus_um) ** 2)
+            sy = s0_um * np.sqrt(1 + ((dz - focus_y_um) / defocus_um) ** 2)
+            lat = np.exp(
+                -((yy - cy) ** 2) / (2 * sy * sy) - ((xx - cx) ** 2) / (2 * sx * sx)
+            )
+            vol[i] += amp * ill * lat / (2 * np.pi * sx * sy) * vox[1] * vox[2]
     return rng.poisson(vol).astype(np.uint16)
 
 
 def write_acquisition(
-    root: Path, volumes, *, metadata="ScopeSettings", plane_spacing_um=Z_STEP, channel=2
+    root: Path,
+    volumes,
+    *,
+    metadata="ScopeSettings",
+    plane_spacing_um=Z_STEP,
+    channel=2,
+    z_decimals=4,
+    stage_z_um=None,
 ):
-    """A one-tile Flamingo acquisition; ``volumes`` maps side -> (Z, Y, X)."""
+    """A one-tile Flamingo acquisition; ``volumes`` maps side -> (Z, Y, X).
+
+    ``z_decimals``: how Workflow.txt writes start/end Z in mm. ``stage_z_um``:
+    per-plane stage Z written to an ImageTiming.txt, as the server records it.
+    """
     root.mkdir(parents=True, exist_ok=True)
     if metadata == "ScopeSettings":
         (root / "ScopeSettings.txt").write_text(
@@ -113,8 +132,8 @@ def write_acquisition(
     z1 = z0 + (nz - 1) * Z_STEP / 1000.0
     (folder / "Workflow.txt").write_text(
         "<Workflow Settings>\n  <Start Position>\n"
-        f"    Z (mm) = {z0:.4f}\n  </Start Position>\n  <End Position>\n"
-        f"    Z (mm) = {z1:.4f}\n  </End Position>\n"
+        f"    Z (mm) = {z0:.{z_decimals}f}\n  </Start Position>\n  <End Position>\n"
+        f"    Z (mm) = {z1:.{z_decimals}f}\n  </End Position>\n"
         f"  AOI width = {w}\n  AOI height = {h}\n"
         f"  Plane spacing (um) = {plane_spacing_um:.3f}\n</Workflow Settings>\n"
     )
@@ -123,6 +142,18 @@ def write_acquisition(
             f"S000_t000000_V000_R0000_X000_Y000_C{channel:02d}_I{side}_D1_P{nz:05d}.raw"
         )
         np.ascontiguousarray(vol, dtype=np.uint16).tofile(folder / name)
+        if stage_z_um is not None:
+            lines = [
+                "Index     Stage  WaitForImage    QueueImage  UpdateClient      "
+                "Stage Positions (x = 1, y = 2, z = 3, r = 4)     CycleTime"
+            ]
+            for i, z in enumerate(stage_z_um):
+                lines.append(
+                    f"{i:5d}         5        102555          1857             0    "
+                    f"1=2.4149461 2=3.0749638 3={z / 1000.0:.7f} 4=118.8795        109000"
+                )
+            timing = folder / name.replace(".raw", "_ImageTiming.txt")
+            timing.write_text("\n".join(lines) + "\n")
     return root
 
 
@@ -306,3 +337,93 @@ def test_bead_size_correction_is_small_for_175_nm_beads():
     assert bead_corrected_fwhm(0.8, 0.175) == pytest.approx(0.7947, abs=1e-3)
     assert bead_corrected_fwhm(5.0, 0.175) == pytest.approx(4.9991, abs=1e-3)
     assert bead_corrected_fwhm(0.8, None) == 0.8
+
+
+# ---- Z step from the stage positions the server recorded ------------------
+
+
+def test_z_step_comes_from_the_recorded_stage_positions(tmp_path):
+    rng = np.random.default_rng(0)
+    # Readings jitter plane to plane but average just under the requested
+    # 0.5 um, as on Liara (0.2495-0.2501 um against 0.25 requested).
+    z = 9228.97 + np.arange(80) * 0.4996 + rng.normal(0, 0.05, 80)
+    acq = write_acquisition(tmp_path / "acq", {0: beads_with_defocus()}, stage_z_um=z)
+    s = flamingo.list_stacks(acq)[0][0]
+    assert s.voxel_um[0] == pytest.approx(0.4996, abs=0.002)
+    assert "ImageTiming.txt" in s.sources["z"]
+    assert not any("Z step" in w for w in s.warnings)
+
+
+def test_rounded_workflow_positions_are_not_a_disagreement(tmp_path):
+    # Workflow.txt writes Z to 0.001 mm; over 80 planes that alone moves the
+    # start/end/plane-count step by up to 1.3%.
+    acq = write_acquisition(tmp_path / "acq", {0: beads_with_defocus()}, z_decimals=3)
+    s = flamingo.list_stacks(acq)[0][0]
+    assert not any("Z step" in w for w in s.warnings)
+
+
+def test_a_stage_that_stopped_shows_in_its_recorded_positions(tmp_path):
+    z = 10000.0 + np.minimum(np.arange(80), 60) * Z_STEP
+    acq = write_acquisition(tmp_path / "acq", {0: beads_with_defocus()}, stage_z_um=z)
+    s = flamingo.list_stacks(acq)[0][0]
+    assert any("19" in w and "stage" in w.lower() for w in s.warnings), s.warnings
+
+
+# ---- the sheet-window check must not fire on noise ----------------------
+
+
+def test_dim_beads_with_an_adequate_window_are_not_flagged():
+    flags = []
+    for seed in range(4):
+        vol = beads_with_defocus(
+            shape=(80, 200, 200),
+            sheet_fwhm=4.0,
+            defocus_um=3.0,
+            amp=2e4,
+            background=106.0,
+            seed=seed,
+            centers=[
+                (40.3, 50.2, 50.7),
+                (39.6, 50.5, 150.2),
+                (40.1, 150.4, 50.3),
+                (40.4, 149.7, 149.6),
+            ],
+        )
+        result = PSFAnalysisService().analyze(
+            vol, (Z_STEP, XY, XY), PSFSettings(min_separation_um=5, sheet_window_um=15)
+        )
+        flags += [b.sheet_flag for b in result.accepted]
+    assert not any(f and "too small" in f for f in flags), flags
+
+
+# ---- astigmatism: each axis at its own focus ----------------------------
+
+
+def test_x_and_y_measured_at_their_own_focus():
+    vol = beads_with_defocus(
+        shape=(80, 160, 160),
+        sheet_fwhm=6.0,
+        defocus_um=1.5,
+        focus_x_um=1.3,
+        focus_y_um=-1.3,
+    )
+    result = PSFAnalysisService().analyze(
+        vol, (Z_STEP, XY, XY), PSFSettings(min_separation_um=5)
+    )
+    s = result.summary()
+    best = 0.34 * F  # s0 as a FWHM
+    assert s["focus_fwhm_x_um_median"] == pytest.approx(best, rel=0.12)
+    assert s["focus_fwhm_y_um_median"] == pytest.approx(best, rel=0.12)
+    assert s["astigmatism_um_median"] == pytest.approx(2.6, abs=0.3)
+    # At the brightest plane, between the two foci, X reads wider.
+    assert s["fwhm_x_um_median"] > 1.2 * best
+
+
+def test_no_astigmatism_gives_no_offset():
+    vol = beads_with_defocus(shape=(80, 160, 160), sheet_fwhm=6.0, defocus_um=1.5)
+    s = (
+        PSFAnalysisService()
+        .analyze(vol, (Z_STEP, XY, XY), PSFSettings(min_separation_um=5))
+        .summary()
+    )
+    assert abs(s["astigmatism_um_median"]) < 0.3

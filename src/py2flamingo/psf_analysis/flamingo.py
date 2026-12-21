@@ -24,9 +24,12 @@ logger = logging.getLogger(__name__)
 
 SIDE_NAMES = {0: "left (I0)", 1: "right (I1)"}
 
-# Z steps from Workflow.txt and from the stack's start/end/plane count that
-# differ by more than this fraction are reported.
-_Z_STEP_AGREEMENT = 0.01
+# A requested Z step and a measured one that differ by more than this
+# fraction are reported.
+_Z_STEP_AGREEMENT = 0.02
+# Workflow.txt writes start and end Z in mm to 3 decimals: each end may be
+# off by up to 0.5 um.
+_WORKFLOW_Z_ROUNDING_UM = 0.5
 
 
 @dataclass
@@ -81,6 +84,38 @@ def _workflow_plane_spacing_um(
             value = float(m.group(1))
             return (value if value > 0 else None), wf
     return None, None
+
+
+def _stage_z_um(raw_path: Path) -> Tuple[Optional[np.ndarray], Optional[Path]]:
+    """Per-plane stage Z (um) from the stack's ImageTiming.txt, if present.
+
+    The server writes one line per plane with the stage positions read during
+    the stack (``3=<z in mm>``).
+    """
+    timing = raw_path.with_name(raw_path.stem + "_ImageTiming.txt")
+    try:
+        text = timing.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, None
+    z = [
+        float(m.group(1)) * 1000.0
+        for m in re.finditer(r"(?m)^\s*\d+\s.*?\b3=([-\d.]+)", text)
+    ]
+    return (np.asarray(z), timing) if len(z) >= 3 else (None, None)
+
+
+def _measured_step(z_um: np.ndarray) -> Tuple[float, int]:
+    """(mean step while moving, planes after the stage stopped)."""
+    steps = np.diff(z_um)
+    moving = np.median(np.abs(steps))
+    still = 0
+    for st in steps[::-1]:
+        if abs(st) < 0.1 * moving:
+            still += 1
+        else:
+            break
+    last = len(z_um) - 1 - still
+    return float((z_um[last] - z_um[0]) / last) if last > 0 else 0.0, still
 
 
 def _discover(acq_dir: Path):
@@ -147,21 +182,9 @@ def list_stacks(acq_dir) -> Tuple[List[FlamingoStack], Dict[str, Any]]:
     stacks: List[FlamingoStack] = []
     for tile in tiles:
         wf_z, wf_path = _workflow_plane_spacing_um(acq, Path(tile.folder))
-        data_z = tile.z_step_mm * 1000.0 if tile.n_planes > 1 else None
-        warnings = list(common_warnings)
-        if wf_z:
-            z_um, z_source = wf_z, f"Plane spacing in {wf_path.name}"
-            if data_z and abs(data_z - wf_z) > _Z_STEP_AGREEMENT * wf_z:
-                warnings.append(
-                    f"Z step {wf_z:g} um in {wf_path.name}, but the stack's start, "
-                    f"end and plane count give {data_z:.4g} um."
-                )
-        elif data_z:
-            z_um, z_source = data_z, "stack start, end and plane count"
-        else:
-            z_um, z_source = None, "not recorded in the acquisition"
+        tile_warnings = list(common_warnings)
         if getattr(tile, "metadata_warning", None):
-            warnings.append(tile.metadata_warning)
+            tile_warnings.append(tile.metadata_warning)
 
         if getattr(tile, "tile_index", None):
             where = f"X{tile.tile_index[0]:03d} Y{tile.tile_index[1]:03d}"
@@ -170,13 +193,16 @@ def list_stacks(acq_dir) -> Tuple[List[FlamingoStack], Dict[str, Any]]:
         for ch in sorted(tile.raw_files):
             wl = channel_wavelength_nm(ch)
             for side in sorted(tile.raw_files[ch]):
+                raw = Path(tile.raw_files[ch][side])
+                z_um, z_source, warnings = _z_step(tile, raw, wf_z, wf_path)
+                warnings = tile_warnings + warnings
                 parts = [where, f"{wl:g} nm" if wl else f"channel {ch}"]
                 if len(tile.raw_files[ch]) > 1 or side:
                     parts.append(SIDE_NAMES.get(side, f"side {side}"))
                 stacks.append(
                     FlamingoStack(
                         label=", ".join(parts),
-                        path=Path(tile.raw_files[ch][side]),
+                        path=raw,
                         channel=int(ch),
                         side=int(side),
                         wavelength_nm=wl,
@@ -188,6 +214,48 @@ def list_stacks(acq_dir) -> Tuple[List[FlamingoStack], Dict[str, Any]]:
                     )
                 )
     return stacks, info
+
+
+def _z_step(tile, raw: Path, wf_z, wf_path) -> Tuple[Optional[float], str, List[str]]:
+    """(Z step um, its source, warnings) for one stack.
+
+    The stage positions the server recorded for each plane are a measurement
+    and win; the requested spacing in Workflow.txt is the fallback, checked
+    against the stack's start, end and plane count allowing for the 0.001 mm
+    rounding of those positions.
+    """
+    warnings: List[str] = []
+    z_pos, timing = _stage_z_um(raw)
+    if z_pos is not None:
+        step, still = _measured_step(z_pos)
+        if still:
+            warnings.append(
+                f"The stage stopped {still} planes before the end of the stack "
+                f"(its recorded positions stop changing), so those planes repeat "
+                f"one position."
+            )
+        if step > 0:
+            if wf_z and abs(step - wf_z) > _Z_STEP_AGREEMENT * wf_z:
+                warnings.append(
+                    f"Requested Z step {wf_z:g} um, but the stage moved {step:.4g} um "
+                    f"per plane ({timing.name}); the measured step is used."
+                )
+            return step, f"stage positions in {timing.name}", warnings
+    n = tile.n_planes
+    data_z = tile.z_step_mm * 1000.0 if n > 1 else None
+    if wf_z:
+        tolerance = _Z_STEP_AGREEMENT * wf_z + 2 * _WORKFLOW_Z_ROUNDING_UM / max(
+            1, n - 1
+        )
+        if data_z and abs(data_z - wf_z) > tolerance:
+            warnings.append(
+                f"Z step {wf_z:g} um in {wf_path.name}, but the stack's start, "
+                f"end and plane count give {data_z:.4g} um."
+            )
+        return wf_z, f"Plane spacing in {wf_path.name}", warnings
+    if data_z:
+        return data_z, "stack start, end and plane count", warnings
+    return None, "not recorded in the acquisition", warnings
 
 
 def repeated_end_planes(volume: np.ndarray, *, min_run: int = 3) -> int:
