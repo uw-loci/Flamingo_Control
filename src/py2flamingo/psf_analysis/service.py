@@ -99,6 +99,15 @@ def _gaussian(x: np.ndarray, amplitude: float, mu: float, sigma: float, offset: 
     return amplitude * np.exp(-((x - mu) ** 2) / (2.0 * sigma**2)) + offset
 
 
+def _cut_off(fit: AxisFit, n_samples: int) -> bool:
+    """True if the fitted center is within one FWHM of either end of the profile.
+
+    A profile missing one of its sides (a bead near the first or last plane of
+    a stack shorter than the window) still fits, but to the wrong width.
+    """
+    return fit.mu_px < fit.fwhm_px or (n_samples - 1 - fit.mu_px) < fit.fwhm_px
+
+
 def _check_voxel_size(voxel_size_um) -> Tuple[float, float, float]:
     try:
         vz, vy, vx = (float(v) for v in voxel_size_um)
@@ -454,6 +463,9 @@ class PSFAnalysisService:
             if profile.size < 4:
                 continue
             fit = self._fit_axis(profile, voxel_size_um[axis])
+            if fit is not None and axis == 0 and _cut_off(fit, profile.size):
+                bead.notes.append("Z profile cut off by the end of the stack")
+                continue
             if fit is not None:
                 bead.fits[axis_name] = fit
 
@@ -572,6 +584,9 @@ class PSFAnalysisService:
             bead.sheet_flag = "fit failed"
             return
         bead.sheet = fit
+        if _cut_off(fit, z1 - z0):
+            bead.sheet_flag = "cut off by the end of the stack"
+            return
 
         # Another bead inside the summing box adds its light to this curve.
         others = candidates[np.any(candidates != np.asarray(center), axis=1)]

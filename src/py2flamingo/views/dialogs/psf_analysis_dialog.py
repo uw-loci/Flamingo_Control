@@ -144,6 +144,7 @@ class PSFAnalysisDialog(PersistentDialog):
             ["Analyze", "Stack", "Z step", "Pixel size", "Cautions"]
         )
         self._stack_table.itemChanged.connect(self._update_run_enabled)
+        self._stack_table.setMinimumHeight(150)  # about four rows
         in_layout.addWidget(self._stack_table)
         root.addWidget(in_box, stretch=1)
 

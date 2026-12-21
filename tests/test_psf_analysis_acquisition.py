@@ -427,3 +427,34 @@ def test_no_astigmatism_gives_no_offset():
         .summary()
     )
     assert abs(s["astigmatism_um_median"]) < 0.3
+
+
+# ---- profiles cut off by the end of a short stack -----------------------
+
+
+def test_beads_cut_off_by_the_end_of_the_stack_do_not_count_in_z():
+    # A 40-plane stack is shorter than the 30 um Z window; a bead 1 um from
+    # the last plane has half its axial profile missing.
+    vol = beads_with_defocus(
+        shape=(40, 160, 160),
+        sheet_fwhm=5.0,
+        defocus_um=3.0,
+        centers=[(20.2, 40.2, 40.7), (37.8, 40.5, 120.2), (19.6, 120.4, 40.3)],
+    )
+    result = PSFAnalysisService().analyze(
+        vol, (Z_STEP, XY, XY), PSFSettings(min_separation_um=5)
+    )
+    by_z = {round(b.centroid_voxel[0]): b for b in result.accepted}
+    edge = by_z[38]
+    assert edge.fwhm_z_um is None
+    assert edge.sheet_flag and "end of the stack" in edge.sheet_flag
+    assert by_z[20].fwhm_z_um is not None
+
+
+def test_a_waist_outside_the_field_is_described_as_a_gradient():
+    pts = [(x, y, 3.0 + 0.0026 * x) for x in range(60, 440, 30) for y in (50.0, 300.0)]
+    prof = fit_sheet_profile(pts)
+    assert prof.waist_outside_field
+    text = prof.describe()
+    assert "Rayleigh range" not in text.split(".")[0]
+    assert "changes across the field" in text

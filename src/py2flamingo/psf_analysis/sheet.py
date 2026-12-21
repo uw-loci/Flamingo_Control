@@ -76,15 +76,32 @@ class SheetProfile:
                 f"Thickness {self.median_fwhm_um:.2f} µm (median of {self.n_beads} "
                 f"beads), with no measurable change across the field."
             )
-        text = (
+        if self.waist_outside_field:
+            lo, hi = self.field_um
+            f_lo, f_hi = (
+                float(
+                    thickness_model(
+                        p,
+                        self.waist_fwhm_um,
+                        self.waist_position_um,
+                        self.rayleigh_range_um,
+                    )
+                )
+                for p in (lo, hi)
+            )
+            return (
+                f"Thickness changes across the field: {f_lo:.2f} µm at "
+                f"{self.axis.upper()} = {lo:.0f} µm to {f_hi:.2f} µm at {hi:.0f} µm "
+                f"({self.n_beads} beads, R² {self.r_squared:.2f}). The thinnest point "
+                f"lies outside the imaged field, so the waist and the Rayleigh range "
+                f"cannot be measured from these beads."
+            )
+        return (
             f"Waist {self.waist_fwhm_um:.2f} µm thick at {self.axis.upper()} = "
             f"{self.waist_position_um:.0f} µm; Rayleigh range {self.rayleigh_range_um:.0f} µm, "
             f"sheet length (2 x Rayleigh range) {self.length_um:.0f} µm "
             f"({self.n_beads} beads, R² {self.r_squared:.2f})."
         )
-        if self.waist_outside_field:
-            text += " The waist lies outside the imaged field, so it is extrapolated."
-        return text
 
 
 def thickness_model(p, f0, p0, zr):
